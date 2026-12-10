@@ -1,0 +1,10 @@
+/target/
+/.cargo/
+/data/
+/exports/
+/test-output/
+/shots/*
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.DS_Store

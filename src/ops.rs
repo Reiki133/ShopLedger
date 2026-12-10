@@ -1,0 +1,2409 @@
+use crate::data::*;
+use chrono::{Duration, Months, NaiveDate};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Account {
+    pub name: String,
+    pub kind: String,
+    pub cash: bool,
+    pub active: bool,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Vendor {
+    pub id: u64,
+    pub name: String,
+    pub email: String,
+    pub phone: String,
+    pub address: String,
+    pub category: String,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Package {
+    pub id: u64,
+    pub name: String,
+    pub lines: Vec<Line>,
+    pub target: i64,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Credit {
+    pub id: u64,
+    pub invoice: u64,
+    pub customer: u64,
+    pub date: String,
+    pub net: i64,
+    pub hst: i64,
+    pub reason: String,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Allocation {
+    #[serde(default)]
+    pub tax: i64,
+    pub source: u64,
+    pub invoice: u64,
+    pub amount: i64,
+    pub date: String,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Deposit {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub prepaid_hst: i64,
+    #[serde(default)]
+    pub prepaid_net: i64,
+    pub id: u64,
+    pub customer: u64,
+    pub date: String,
+    pub amount: i64,
+    pub method: String,
+    pub account: String,
+    pub reference: String,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Refund {
+    #[serde(default)]
+    pub tax: i64,
+    pub id: u64,
+    pub source: u64,
+    pub kind: String,
+    pub date: String,
+    pub amount: i64,
+    pub account: String,
+    pub reason: String,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct CashRounding {
+    pub payment: u64,
+    pub actual: i64,
+    pub difference: i64,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct BillPayment {
+    pub id: u64,
+    pub expense: u64,
+    pub date: String,
+    pub amount: i64,
+    pub account: String,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct VendorCredit {
+    pub id: u64,
+    pub expense: u64,
+    pub vendor: String,
+    pub date: String,
+    pub net: i64,
+    pub hst: i64,
+    pub itc: i64,
+    pub applied: i64,
+    pub refunded: i64,
+    pub reason: String,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct PurchaseLine {
+    pub expense: u64,
+    pub description: String,
+    pub category: String,
+    pub net: i64,
+    pub hst: i64,
+    pub claimable: i64,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Recurring {
+    pub id: u64,
+    pub vendor: String,
+    pub category: String,
+    pub net: i64,
+    pub hst: i64,
+    pub claimable: i64,
+    pub next_date: String,
+    pub months: u32,
+    pub renewal: String,
+    pub alert_days: i64,
+    pub enabled: bool,
+    pub automatic: bool,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Attachment {
+    pub expense: u64,
+    pub file: String,
+    pub label: String,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Asset {
+    pub id: u64,
+    pub name: String,
+    pub date: String,
+    pub cost: i64,
+    pub residual: i64,
+    pub months: u32,
+    pub posted_months: Vec<String>,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Interest {
+    pub id: u64,
+    pub invoice: u64,
+    pub date: String,
+    pub amount: i64,
+    pub status: String,
+    pub reason: String,
+    pub paid: i64,
+    #[serde(default)]
+    pub waived_date: String,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct InterestPayment {
+    pub interest: u64,
+    pub date: String,
+    pub amount: i64,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct InterestRule {
+    pub invoice: u64,
+    pub mode: String,
+    pub grace: i64,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Rate {
+    pub date: String,
+    pub bps: i64,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct BankRow {
+    pub id: u64,
+    pub account: String,
+    pub date: String,
+    pub description: String,
+    pub amount: i64,
+    pub fingerprint: String,
+    pub matched: Option<usize>,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Reconciliation {
+    pub id: u64,
+    pub account: String,
+    pub date: String,
+    pub opening: i64,
+    pub closing: i64,
+    pub entries: Vec<usize>,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct TaxAdjustment {
+    pub id: u64,
+    pub date: String,
+    pub line: String,
+    pub amount: i64,
+    pub reason: String,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct TaxReturn {
+    pub id: u64,
+    pub from: String,
+    pub to: String,
+    pub revenue: i64,
+    pub hst: i64,
+    pub itc: i64,
+    pub added: i64,
+    pub deducted: i64,
+    pub instalments: i64,
+    pub rebates: i64,
+    pub net: i64,
+    pub filed_date: String,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct PrintSnapshot {
+    pub invoice: u64,
+    pub settings: Settings,
+    pub customer: Customer,
+    pub vehicle: Vehicle,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct SavedReport {
+    pub name: String,
+    pub report: usize,
+    pub from: String,
+    pub to: String,
+    pub group: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Operations {
+    pub document_style: crate::branding::DocumentStyle,
+    pub estimate_meta: Vec<crate::estimates::EstimateMeta>,
+    pub estimate_events: Vec<crate::estimates::EstimateEvent>,
+    pub estimate_valid_days: i64,
+    #[serde(skip)]
+    pub allow_locked: bool,
+    pub accounts: Vec<Account>,
+    pub vendors: Vec<Vendor>,
+    pub packages: Vec<Package>,
+    pub credits: Vec<Credit>,
+    pub credit_allocations: Vec<Allocation>,
+    pub deposits: Vec<Deposit>,
+    pub deposit_allocations: Vec<Allocation>,
+    pub refunds: Vec<Refund>,
+    pub cash_rounding: Vec<CashRounding>,
+    pub bill_payments: Vec<BillPayment>,
+    pub vendor_credits: Vec<VendorCredit>,
+    pub vendor_allocations: Vec<Allocation>,
+    pub purchase_lines: Vec<PurchaseLine>,
+    pub recurring: Vec<Recurring>,
+    pub attachments: Vec<Attachment>,
+    pub assets: Vec<Asset>,
+    pub interest: Vec<Interest>,
+    pub interest_payments: Vec<InterestPayment>,
+    pub interest_rules: Vec<InterestRule>,
+    pub rates: Vec<Rate>,
+    pub bank_rows: Vec<BankRow>,
+    pub reconciliations: Vec<Reconciliation>,
+    pub tax_adjustments: Vec<TaxAdjustment>,
+    pub tax_returns: Vec<TaxReturn>,
+    pub snapshots: Vec<PrintSnapshot>,
+    pub saved_reports: Vec<SavedReport>,
+    pub bank: String,
+    pub entity: String,
+    pub fiscal_start: String,
+    pub default_terms: i64,
+    pub markup_bps: i64,
+    pub interest_enabled: bool,
+    pub interest_auto_post: bool,
+    pub interest_approved: bool,
+    pub smtp_email: String,
+    pub backup_recipient: String,
+    pub backup_day: u32,
+    pub backup_enabled: bool,
+    pub backup_last_sent: String,
+    pub import_batches: Vec<String>,
+    pub imported_openings: Vec<u64>,
+    pub opening_sources: Vec<(String, u64)>,
+    pub invoice_start: u64,
+}
+impl Default for Operations {
+    fn default() -> Self {
+        Self {
+            document_style: Default::default(),
+            estimate_meta: vec![],
+            estimate_events: vec![],
+            estimate_valid_days: 30,
+            allow_locked: false,
+            accounts: standard_accounts(),
+            vendors: vec![],
+            packages: vec![],
+            credits: vec![],
+            credit_allocations: vec![],
+            deposits: vec![],
+            deposit_allocations: vec![],
+            refunds: vec![],
+            cash_rounding: vec![],
+            bill_payments: vec![],
+            vendor_credits: vec![],
+            vendor_allocations: vec![],
+            purchase_lines: vec![],
+            recurring: vec![],
+            attachments: vec![],
+            assets: vec![],
+            interest: vec![],
+            interest_payments: vec![],
+            interest_rules: vec![],
+            rates: vec![],
+            bank_rows: vec![],
+            reconciliations: vec![],
+            tax_adjustments: vec![],
+            tax_returns: vec![],
+            snapshots: vec![],
+            saved_reports: vec![],
+            bank: "Bank account".into(),
+            entity: "Sole proprietor".into(),
+            fiscal_start: "01-01".into(),
+            default_terms: 0,
+            markup_bps: 3000,
+            interest_enabled: false,
+            interest_auto_post: false,
+            interest_approved: false,
+            smtp_email: String::new(),
+            backup_recipient: String::new(),
+            backup_day: 1,
+            backup_enabled: false,
+            backup_last_sent: String::new(),
+            import_batches: vec![],
+            imported_openings: vec![],
+            opening_sources: vec![],
+            invoice_start: 1001,
+        }
+    }
+}
+pub fn standard_accounts() -> Vec<Account> {
+    let mut a = vec![];
+    for (kind, names, cash) in [
+        ("Asset", vec!["Bank account", "Cash on hand"], true),
+        (
+            "Asset",
+            vec![
+                "Accounts receivable",
+                "HST recoverable",
+                "Vendor credits",
+                "Equipment",
+            ],
+            false,
+        ),
+        ("Contra asset", vec!["Accumulated depreciation"], false),
+        (
+            "Liability",
+            vec![
+                "Accounts payable",
+                "HST payable",
+                "Customer deposits",
+                "Customer credits",
+                "Loan payable",
+                "Credit card",
+            ],
+            false,
+        ),
+        (
+            "Equity",
+            vec![
+                "Owner contributions",
+                "Owner draws",
+                "Opening balance equity",
+            ],
+            false,
+        ),
+        (
+            "Revenue",
+            vec![
+                "Service revenue",
+                "Parts revenue",
+                "Interest revenue",
+                "Other revenue",
+            ],
+            false,
+        ),
+        (
+            "Expense",
+            vec![
+                "Parts & supplies",
+                "Rent",
+                "Insurance",
+                "Utilities",
+                "Repairs & maintenance",
+                "Meals",
+                "Office expenses",
+                "Bank fees",
+                "Cash rounding",
+                "Depreciation",
+                "Tax adjustments",
+            ],
+            false,
+        ),
+    ] {
+        for n in names {
+            a.push(Account {
+                name: n.into(),
+                kind: kind.into(),
+                cash,
+                active: true,
+            })
+        }
+    }
+    a
+}
+fn valid_amount(n: i64) -> Result<(), String> {
+    if n <= 0 || n > 100_000_000_000 {
+        Err("Enter a positive amount within the supported range".into())
+    } else {
+        Ok(())
+    }
+}
+fn valid_date(s: &str) -> Result<(), String> {
+    if date_valid(s) {
+        Ok(())
+    } else {
+        Err("Enter a valid date (YYYY-MM-DD)".into())
+    }
+}
+pub fn next_month(date: &str, n: u32) -> Result<String, String> {
+    NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .ok()
+        .and_then(|d| d.checked_add_months(Months::new(n)))
+        .map(|d| d.to_string())
+        .ok_or("Invalid date or month interval".into())
+}
+pub fn monthly_backup_due(last: &str, date: &str, scheduled_day: u32) -> Option<String> {
+    use chrono::Datelike;
+    let date = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    let period = if date.day() >= scheduled_day.clamp(1, 28) {
+        date.with_day(1)?
+    } else {
+        date.with_day(1)?.checked_sub_months(Months::new(1))?
+    };
+    let key = period.format("%Y-%m").to_string();
+    if last < key.as_str() {
+        Some(key)
+    } else {
+        None
+    }
+}
+impl Data {
+    pub fn normalize(&mut self) {
+        for a in standard_accounts() {
+            if !self.ops.accounts.iter().any(|x| x.name == a.name) {
+                self.ops.accounts.push(a)
+            }
+        }
+        for e in &self.expenses {
+            if !self.ops.vendors.iter().any(|v| v.name == e.vendor) {
+                self.ops.vendors.push(Vendor {
+                    id: 0,
+                    name: e.vendor.clone(),
+                    category: e.category.clone(),
+                    ..Default::default()
+                })
+            }
+        }
+        if self.ops.packages.is_empty() {
+            for (name, oil, target) in [
+                ("Conventional oil change", 3982, 6000),
+                ("Synthetic oil change", 7079, 9500),
+            ] {
+                self.ops.packages.push(Package {
+                    id: 0,
+                    name: name.into(),
+                    target,
+                    lines: vec![
+                        Line {
+                            description: "Oil change labour".into(),
+                            category: "Labour".into(),
+                            qty: 1,
+                            price: 1328,
+                            taxable: true,
+                            hours: 50,
+                            employee: String::new(),
+                        },
+                        Line {
+                            description: "Oil & filter".into(),
+                            category: "Parts".into(),
+                            qty: 1,
+                            price: oil,
+                            taxable: true,
+                            hours: 0,
+                            employee: String::new(),
+                        },
+                    ],
+                })
+            }
+        }
+        let mut next = self.next;
+        for vendor in &mut self.ops.vendors {
+            if vendor.id == 0 {
+                next += 1;
+                vendor.id = next;
+            }
+        }
+        for package in &mut self.ops.packages {
+            if package.id == 0 {
+                next += 1;
+                package.id = next;
+            }
+        }
+        self.next = next;
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        if self
+            .journal
+            .iter()
+            .any(|e| e.splits.iter().map(|s| s.1 as i128).sum::<i128>() != 0)
+        {
+            return Err("The imported books contain an unbalanced journal entry".into());
+        }
+        let mut ids = BTreeSet::new();
+        if self.invoices.iter().any(|i| !ids.insert(i.id)) {
+            return Err("Duplicate invoice identifiers in this file".into());
+        }
+        Ok(())
+    }
+    pub fn source_post(
+        &mut self,
+        source: &str,
+        date: &str,
+        reference: &str,
+        memo: &str,
+        splits: Vec<(String, i64)>,
+    ) -> Result<(), String> {
+        valid_date(date)?;
+        self.post(date, reference, memo, splits)?;
+        self.journal.last_mut().unwrap().journal = source.into();
+        Ok(())
+    }
+    pub fn bank_valid(&self, a: &str) -> Result<(), String> {
+        if self.ops.accounts.iter().any(|x| {
+            x.name == a
+                && x.active
+                && (x.cash
+                    || x.kind == "Liability"
+                        && ![
+                            "Accounts payable",
+                            "HST payable",
+                            "Customer deposits",
+                            "Customer credits",
+                        ]
+                        .contains(&x.name.as_str()))
+        }) {
+            Ok(())
+        } else {
+            Err("Choose an active bank, cash, card, or loan account".into())
+        }
+    }
+    pub fn tax_rate(&self, date: &str) -> i64 {
+        self.ops
+            .rates
+            .iter()
+            .filter(|r| r.date.as_str() <= date)
+            .max_by(|a, b| a.date.cmp(&b.date))
+            .map(|r| r.bps)
+            .unwrap_or(self.settings.rate)
+    }
+    pub fn revenue(&self, f: &str, t: &str) -> i64 {
+        -self
+            .ops
+            .accounts
+            .iter()
+            .filter(|a| a.kind == "Revenue")
+            .map(|a| self.account(&a.name, f, t))
+            .sum::<i64>()
+    }
+    pub fn costs(&self, f: &str, t: &str) -> i64 {
+        self.ops
+            .accounts
+            .iter()
+            .filter(|a| a.kind == "Expense")
+            .map(|a| self.account(&a.name, f, t))
+            .sum()
+    }
+    pub fn snapshot_invoice(&mut self, id: u64) {
+        if self.ops.snapshots.iter().any(|s| s.invoice == id) {
+            return;
+        }
+        if let Some(i) = self.invoices.iter().find(|i| i.id == id) {
+            if let Some(c) = self.customers.iter().find(|c| c.id == i.customer) {
+                if let Some(v) = c.vehicles.get(i.vehicle) {
+                    self.ops.snapshots.push(PrintSnapshot {
+                        invoice: id,
+                        settings: self.settings.clone(),
+                        customer: c.clone(),
+                        vehicle: v.clone(),
+                    })
+                }
+            }
+        }
+    }
+    pub fn received(&self, p: &Payment) -> i64 {
+        self.ops
+            .cash_rounding
+            .iter()
+            .find(|r| r.payment == p.id)
+            .map(|r| r.actual)
+            .unwrap_or(p.amount)
+    }
+    pub fn credit_applied(&self, id: u64) -> i64 {
+        self.ops
+            .credit_allocations
+            .iter()
+            .filter(|a| a.invoice == id)
+            .map(|a| a.amount)
+            .sum()
+    }
+    pub fn credit_available(&self, id: u64) -> i64 {
+        self.ops
+            .credits
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| {
+                c.net + c.hst
+                    - self
+                        .ops
+                        .credit_allocations
+                        .iter()
+                        .filter(|a| a.source == id)
+                        .map(|a| a.amount)
+                        .sum::<i64>()
+                    - self
+                        .ops
+                        .refunds
+                        .iter()
+                        .filter(|r| r.kind == "Credit" && r.source == id)
+                        .map(|r| r.amount)
+                        .sum::<i64>()
+            })
+            .unwrap_or(0)
+    }
+    pub fn deposit_available(&self, id: u64) -> i64 {
+        self.ops
+            .deposits
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| {
+                c.amount
+                    - self
+                        .ops
+                        .deposit_allocations
+                        .iter()
+                        .filter(|a| a.source == id)
+                        .map(|a| a.amount)
+                        .sum::<i64>()
+                    - self
+                        .ops
+                        .refunds
+                        .iter()
+                        .filter(|r| r.kind == "Deposit" && r.source == id)
+                        .map(|r| r.amount)
+                        .sum::<i64>()
+            })
+            .unwrap_or(0)
+    }
+    pub fn customer_credit(&self, id: u64) -> i64 {
+        self.ops
+            .credits
+            .iter()
+            .filter(|c| c.customer == id)
+            .map(|c| self.credit_available(c.id))
+            .sum()
+    }
+    pub fn customer_deposit(&self, id: u64) -> i64 {
+        self.ops
+            .deposits
+            .iter()
+            .filter(|c| c.customer == id)
+            .map(|c| self.deposit_available(c.id))
+            .sum()
+    }
+    pub fn interest_due(&self, invoice: u64) -> i64 {
+        self.ops
+            .interest
+            .iter()
+            .filter(|x| x.invoice == invoice && x.status == "Posted")
+            .map(|x| x.amount - x.paid)
+            .sum()
+    }
+    pub fn customer_due(&self, id: u64) -> i64 {
+        self.invoices
+            .iter()
+            .filter(|i| i.customer == id)
+            .map(|i| self.balance(i) + self.interest_due(i.id))
+            .sum()
+    }
+    pub fn receive(
+        &mut self,
+        invoice: u64,
+        amount: i64,
+        method: &str,
+        account: &str,
+        date: &str,
+        reference: &str,
+    ) -> Result<(), String> {
+        valid_amount(amount)?;
+        valid_date(date)?;
+        self.bank_valid(account)?;
+        let i = self
+            .invoices
+            .iter()
+            .find(|i| i.id == invoice)
+            .ok_or("Invoice not found")?
+            .clone();
+        if amount > self.balance(&i) {
+            return Err(
+                "Payment exceeds the invoice balance; record excess as a customer deposit".into(),
+            );
+        }
+        let actual = if method == "Cash" && self.settings.cash_round {
+            ((amount + 2) / 5) * 5
+        } else {
+            amount
+        };
+        let diff = amount - actual;
+        let mut splits = vec![
+            (account.into(), actual),
+            ("Accounts receivable".into(), -amount),
+        ];
+        if diff != 0 {
+            splits.push(("Cash rounding".into(), diff))
+        }
+        self.source_post(
+            "Cash receipts",
+            date,
+            &i.number,
+            &format!("Payment · {method}"),
+            splits,
+        )?;
+        let id = self.id();
+        self.payments.push(Payment {
+            id,
+            invoice,
+            date: date.into(),
+            method: method.into(),
+            amount,
+            reference: reference.into(),
+        });
+        if diff != 0 {
+            self.ops.cash_rounding.push(CashRounding {
+                payment: id,
+                actual,
+                difference: diff,
+            })
+        }
+        self.log(format!(
+            "Payment {} · {} · actual {}",
+            i.number,
+            method,
+            money(actual)
+        ));
+        Ok(())
+    }
+    pub fn credit_invoice(
+        &mut self,
+        invoice: u64,
+        net: i64,
+        hst: i64,
+        date: &str,
+        reason: &str,
+    ) -> Result<u64, String> {
+        valid_date(date)?;
+        if reason.trim().is_empty() || net < 0 || hst < 0 || net + hst <= 0 {
+            return Err("Enter credit amounts and a reason".into());
+        }
+        let i = self
+            .invoices
+            .iter()
+            .find(|i| i.id == invoice && i.status == "Posted")
+            .ok_or("Only a posted invoice can be credited")?
+            .clone();
+        let prior_net = self
+            .ops
+            .credits
+            .iter()
+            .filter(|c| c.invoice == invoice)
+            .map(|c| c.net)
+            .sum::<i64>();
+        let prior_hst = self
+            .ops
+            .credits
+            .iter()
+            .filter(|c| c.invoice == invoice)
+            .map(|c| c.hst)
+            .sum::<i64>();
+        if net > i.subtotal() - prior_net || hst > i.hst() - prior_hst {
+            return Err("Credit exceeds the uncredited sale or tax".into());
+        }
+        let apply = (net + hst).min(self.balance(&i));
+        let residual = net + hst - apply;
+        let id = self.id();
+        let mut splits = vec![("Service revenue".into(), net), ("HST payable".into(), hst)];
+        if apply > 0 {
+            splits.push(("Accounts receivable".into(), -apply))
+        }
+        if residual > 0 {
+            splits.push(("Customer credits".into(), -residual))
+        }
+        self.source_post("Sales", date, &format!("CR-{id}"), reason, splits)?;
+        self.ops.credits.push(Credit {
+            id,
+            invoice,
+            customer: i.customer,
+            date: date.into(),
+            net,
+            hst,
+            reason: reason.into(),
+        });
+        if apply > 0 {
+            self.ops.credit_allocations.push(Allocation {
+                tax: 0,
+                source: id,
+                invoice,
+                amount: apply,
+                date: date.into(),
+            })
+        }
+        self.log(format!("Credit CR-{id} linked to {} · {reason}", i.number));
+        Ok(id)
+    }
+    pub fn take_deposit(
+        &mut self,
+        customer: u64,
+        amount: i64,
+        method: &str,
+        account: &str,
+        date: &str,
+        reference: &str,
+    ) -> Result<u64, String> {
+        valid_amount(amount)?;
+        valid_date(date)?;
+        self.bank_valid(account)?;
+        if !self.customers.iter().any(|c| c.id == customer) {
+            return Err("Choose a customer".into());
+        }
+        let id = self.id();
+        self.source_post(
+            "Cash receipts",
+            date,
+            &format!("DEP-{id}"),
+            &format!("Customer deposit · {}", self.customer(customer)),
+            vec![
+                (account.into(), amount),
+                ("Customer deposits".into(), -amount),
+            ],
+        )?;
+        self.ops.deposits.push(Deposit {
+            kind: "Deposit".into(),
+            prepaid_hst: 0,
+            prepaid_net: 0,
+            id,
+            customer,
+            date: date.into(),
+            amount,
+            method: method.into(),
+            account: account.into(),
+            reference: reference.into(),
+        });
+        self.log(format!("Deposit DEP-{id} · {}", money(amount)));
+        Ok(id)
+    }
+    pub fn take_prepayment(
+        &mut self,
+        customer: u64,
+        net: i64,
+        method: &str,
+        account: &str,
+        date: &str,
+        reference: &str,
+    ) -> Result<u64, String> {
+        valid_amount(net)?;
+        let hst = tax(net, self.tax_rate(date));
+        let id = self.take_deposit(customer, net + hst, method, account, date, reference)?;
+        self.source_post(
+            "Sales",
+            date,
+            &format!("PRE-{id}"),
+            "HST due on advance payment",
+            vec![
+                ("Customer deposits".into(), hst),
+                ("HST payable".into(), -hst),
+            ],
+        )?;
+        let p = self.ops.deposits.iter_mut().find(|p| p.id == id).unwrap();
+        p.kind = "Prepayment".into();
+        p.prepaid_hst = hst;
+        p.prepaid_net = net;
+        self.log(format!("Prepayment PRE-{id} includes HST {}", money(hst)));
+        Ok(id)
+    }
+    fn deposit_tax_part(&self, id: u64, amount: i64) -> i64 {
+        let Some(p) = self.ops.deposits.iter().find(|p| p.id == id) else {
+            return 0;
+        };
+        if p.prepaid_hst == 0 {
+            return 0;
+        }
+        let used = p.amount - self.deposit_available(id);
+        let before =
+            (p.prepaid_hst as i128 * used as i128 + p.amount as i128 / 2) / p.amount as i128;
+        let after = (p.prepaid_hst as i128 * (used + amount) as i128 + p.amount as i128 / 2)
+            / p.amount as i128;
+        (after - before) as i64
+    }
+    pub fn apply_customer_funds(
+        &mut self,
+        kind: &str,
+        source: u64,
+        invoice: u64,
+        amount: i64,
+        date: &str,
+    ) -> Result<(), String> {
+        valid_amount(amount)?;
+        valid_date(date)?;
+        let i = self
+            .invoices
+            .iter()
+            .find(|i| i.id == invoice && i.status == "Posted")
+            .ok_or("Choose a posted invoice")?
+            .clone();
+        let (available, customer, liability) = if kind == "Deposit" {
+            let d = self
+                .ops
+                .deposits
+                .iter()
+                .find(|x| x.id == source)
+                .ok_or("Deposit not found")?;
+            (
+                self.deposit_available(source),
+                d.customer,
+                "Customer deposits",
+            )
+        } else {
+            let c = self
+                .ops
+                .credits
+                .iter()
+                .find(|x| x.id == source)
+                .ok_or("Credit not found")?;
+            (
+                self.credit_available(source),
+                c.customer,
+                "Customer credits",
+            )
+        };
+        if customer != i.customer || amount > available || amount > self.balance(&i) {
+            return Err("Amount exceeds available funds or invoice balance, or belongs to a different customer".into());
+        }
+        let fund_tax = if kind == "Deposit" {
+            self.deposit_tax_part(source, amount)
+        } else {
+            0
+        };
+        let mut splits = vec![
+            (liability.into(), amount - fund_tax),
+            ("Accounts receivable".into(), -amount),
+        ];
+        if fund_tax != 0 {
+            splits.push(("HST payable".into(), fund_tax));
+        }
+        self.source_post(
+            if fund_tax != 0 { "Sales" } else { "General" },
+            date,
+            &i.number,
+            &format!("Apply {kind} {source}"),
+            splits,
+        )?;
+        let a = Allocation {
+            tax: fund_tax,
+            source,
+            invoice,
+            amount,
+            date: date.into(),
+        };
+        if kind == "Deposit" {
+            self.ops.deposit_allocations.push(a)
+        } else {
+            self.ops.credit_allocations.push(a)
+        }
+        self.log(format!(
+            "Applied {kind} {source} to {} · {}",
+            i.number,
+            money(amount)
+        ));
+        Ok(())
+    }
+    pub fn refund_customer(
+        &mut self,
+        kind: &str,
+        source: u64,
+        amount: i64,
+        account: &str,
+        date: &str,
+        reason: &str,
+    ) -> Result<(), String> {
+        valid_amount(amount)?;
+        valid_date(date)?;
+        self.bank_valid(account)?;
+        if reason.trim().is_empty() {
+            return Err("Enter a refund reason".into());
+        }
+        let available = if kind == "Deposit" {
+            self.deposit_available(source)
+        } else {
+            self.credit_available(source)
+        };
+        if amount > available {
+            return Err("Refund exceeds available customer funds".into());
+        }
+        let liability = if kind == "Deposit" {
+            "Customer deposits"
+        } else {
+            "Customer credits"
+        };
+        let id = self.id();
+        let fund_tax = if kind == "Deposit" {
+            self.deposit_tax_part(source, amount)
+        } else {
+            0
+        };
+        let mut splits = vec![
+            (liability.into(), amount - fund_tax),
+            (account.into(), -amount),
+        ];
+        if fund_tax != 0 {
+            splits.push(("HST payable".into(), fund_tax));
+        }
+        self.source_post(
+            if fund_tax != 0 {
+                "Sales"
+            } else {
+                "Cash payments"
+            },
+            date,
+            &format!("REF-{id}"),
+            reason,
+            splits,
+        )?;
+        self.ops.refunds.push(Refund {
+            tax: fund_tax,
+            id,
+            source,
+            kind: kind.into(),
+            date: date.into(),
+            amount,
+            account: account.into(),
+            reason: reason.into(),
+        });
+        self.log(format!("Refund REF-{id} · {} · {reason}", money(amount)));
+        Ok(())
+    }
+    pub fn save_estimate(&mut self, mut i: Invoice) -> Result<(), String> {
+        if i.id == 0 {
+            return self.issue(i);
+        }
+        let old = self
+            .invoices
+            .iter()
+            .find(|x| x.id == i.id)
+            .ok_or("Estimate not found")?;
+        if !["Estimate", "Accepted", "Declined", "Expired", "Draft"].contains(&old.status.as_str())
+        {
+            return Err("Posted documents are corrected with credits and new invoices".into());
+        }
+        if !self
+            .customers
+            .iter()
+            .any(|c| c.id == i.customer && c.vehicles.get(i.vehicle).is_some())
+            || i.discount < 0
+        {
+            return Err("Choose a customer and vehicle, and check the discount".into());
+        }
+        if i.lines.is_empty()
+            || i.lines
+                .iter()
+                .any(|l| l.qty < 1 || l.price < 0 || l.description.trim().is_empty())
+            || i.subtotal() < 0
+            || !date_valid(&i.date)
+            || !date_valid(&i.due)
+        {
+            return Err("Check dates, lines, prices, and discount".into());
+        }
+        i.number = old.number.clone();
+        i.status = if i.status == "Draft" {
+            "Draft"
+        } else {
+            "Estimate"
+        }
+        .into();
+        let quote = self.is_estimate(&i) || self.estimate_meta(i.id).is_some();
+        if quote {
+            self.ensure_estimate_meta(i.id, true);
+        }
+        *self.invoices.iter_mut().find(|x| x.id == i.id).unwrap() = i.clone();
+        if quote {
+            self.ops.snapshots.retain(|s| s.invoice != i.id);
+            self.snapshot_invoice(i.id);
+            self.record_estimate_event(
+                i.id,
+                "Revision saved",
+                "Lines and customer-facing details saved; earlier versions remain in the timeline.",
+            );
+        }
+        self.log(format!("Estimate {} revised", i.number));
+        Ok(())
+    }
+    pub fn book_purchase(
+        &mut self,
+        mut e: Expense,
+        lines: Vec<PurchaseLine>,
+        account: &str,
+    ) -> Result<u64, String> {
+        if e.vendor.trim().is_empty() || lines.is_empty() {
+            return Err("Enter vendor and purchase lines".into());
+        }
+        valid_date(&e.date)?;
+        valid_date(&e.due)?;
+        if e.paid {
+            self.bank_valid(account)?;
+        }
+        let mut splits = vec![];
+        let mut total = 0;
+        let mut hst = 0;
+        let mut net = 0;
+        let mut itcs = 0;
+        for l in &lines {
+            if l.net < 0 || l.hst < 0 || !(0..=100).contains(&l.claimable) {
+                return Err("Check amounts and claimable HST percentages".into());
+            }
+            let itc = (l.hst * l.claimable + 50) / 100;
+            itcs += itc;
+            net += l.net;
+            hst += l.hst;
+            total += l.net + l.hst;
+            splits.push((l.category.clone(), l.net + l.hst - itc));
+        }
+        valid_amount(total)?;
+        e.id = self.id();
+        e.net = net;
+        e.hst = hst;
+        e.claimable = if hst > 0 { itcs * 100 / hst } else { 0 };
+        splits.push(("HST recoverable".into(), itcs));
+        splits.push((
+            if e.paid {
+                account.into()
+            } else {
+                "Accounts payable".into()
+            },
+            -total,
+        ));
+        self.source_post(
+            "Purchases",
+            &e.date,
+            &format!("EXP-{}", e.id),
+            &e.vendor,
+            splits,
+        )?;
+        for mut l in lines {
+            l.expense = e.id;
+            self.ops.purchase_lines.push(l)
+        }
+        let id = e.id;
+        self.log(format!(
+            "Purchase EXP-{id} · {} · {}",
+            e.vendor,
+            money(total)
+        ));
+        if !self.ops.vendors.iter().any(|v| v.name == e.vendor) {
+            let vid = self.id();
+            self.ops.vendors.push(Vendor {
+                id: vid,
+                name: e.vendor.clone(),
+                category: e.category.clone(),
+                ..Default::default()
+            })
+        }
+        self.expenses.push(e);
+        Ok(id)
+    }
+    pub fn bill_balance(&self, e: &Expense) -> i64 {
+        if e.voided || e.paid {
+            0
+        } else {
+            (e.net + e.hst
+                - self
+                    .ops
+                    .bill_payments
+                    .iter()
+                    .filter(|p| p.expense == e.id)
+                    .map(|p| p.amount)
+                    .sum::<i64>()
+                - self
+                    .ops
+                    .vendor_credits
+                    .iter()
+                    .filter(|c| c.expense == e.id)
+                    .map(|c| c.applied)
+                    .sum::<i64>()
+                - self
+                    .ops
+                    .vendor_allocations
+                    .iter()
+                    .filter(|a| a.invoice == e.id)
+                    .map(|a| a.amount)
+                    .sum::<i64>())
+            .max(0)
+        }
+    }
+    pub fn pay_bill(
+        &mut self,
+        expense: u64,
+        amount: i64,
+        account: &str,
+        date: &str,
+    ) -> Result<(), String> {
+        valid_amount(amount)?;
+        valid_date(date)?;
+        self.bank_valid(account)?;
+        let e = self
+            .expenses
+            .iter()
+            .find(|e| e.id == expense)
+            .ok_or("Bill not found")?
+            .clone();
+        if amount > self.bill_balance(&e) {
+            return Err("Payment exceeds the remaining bill balance".into());
+        }
+        let id = self.id();
+        self.source_post(
+            "Cash payments",
+            date,
+            &format!("EXP-{expense}"),
+            &format!("Bill paid · {}", e.vendor),
+            vec![
+                ("Accounts payable".into(), amount),
+                (account.into(), -amount),
+            ],
+        )?;
+        self.ops.bill_payments.push(BillPayment {
+            id,
+            expense,
+            date: date.into(),
+            amount,
+            account: account.into(),
+        });
+        self.log(format!("Bill EXP-{expense} payment · {}", money(amount)));
+        Ok(())
+    }
+    pub fn return_purchase(
+        &mut self,
+        expense: u64,
+        net: i64,
+        hst: i64,
+        date: &str,
+        reason: &str,
+    ) -> Result<(), String> {
+        valid_date(date)?;
+        if reason.trim().is_empty() || net < 0 || hst < 0 || net + hst <= 0 {
+            return Err("Enter return amounts and reason".into());
+        }
+        let e = self
+            .expenses
+            .iter()
+            .find(|e| e.id == expense)
+            .ok_or("Purchase not found")?
+            .clone();
+        let prev = self
+            .ops
+            .vendor_credits
+            .iter()
+            .filter(|c| c.expense == expense);
+        let prior_net = prev.clone().map(|c| c.net).sum::<i64>();
+        let prior_hst = prev.map(|c| c.hst).sum::<i64>();
+        if net > e.net - prior_net || hst > e.hst - prior_hst {
+            return Err("Return exceeds the uncredited purchase".into());
+        }
+        let original_itc = self
+            .ops
+            .purchase_lines
+            .iter()
+            .filter(|l| l.expense == expense)
+            .map(|l| (l.hst * l.claimable + 50) / 100)
+            .sum::<i64>();
+        let orig = if self.ops.purchase_lines.iter().any(|l| l.expense == expense) {
+            original_itc
+        } else {
+            e.hst * e.claimable / 100
+        };
+        let prior_itc = self
+            .ops
+            .vendor_credits
+            .iter()
+            .filter(|c| c.expense == expense)
+            .map(|c| c.itc)
+            .sum::<i64>();
+        let itc = if hst == e.hst - prior_hst {
+            orig - prior_itc
+        } else {
+            if e.hst > 0 {
+                (hst * orig + e.hst / 2) / e.hst
+            } else {
+                0
+            }
+        };
+        let applied = (net + hst).min(self.bill_balance(&e));
+        let id = self.id();
+        let residual = net + hst - applied;
+        let cost_credit = net + hst - itc;
+        let mut weights = BTreeMap::<String, i64>::new();
+        for line in self
+            .ops
+            .purchase_lines
+            .iter()
+            .filter(|l| l.expense == expense)
+        {
+            *weights.entry(line.category.clone()).or_default() +=
+                line.net + line.hst - (line.hst * line.claimable + 50) / 100;
+        }
+        if weights.is_empty() {
+            weights.insert(e.category.clone(), e.net + e.hst - orig);
+        }
+        let weight = weights.values().sum::<i64>();
+        let mut assigned = 0;
+        let len = weights.len();
+        let mut splits = vec![("HST recoverable".into(), -itc)];
+        for (index, (category, w)) in weights.into_iter().enumerate() {
+            let value = if index + 1 == len {
+                cost_credit - assigned
+            } else if weight > 0 {
+                (cost_credit as i128 * w as i128 / weight as i128) as i64
+            } else {
+                0
+            };
+            assigned += value;
+            splits.push((category, -value));
+        }
+        if applied > 0 {
+            splits.push(("Accounts payable".into(), applied))
+        }
+        if residual > 0 {
+            splits.push(("Vendor credits".into(), residual))
+        }
+        self.source_post("Purchases", date, &format!("VCR-{id}"), reason, splits)?;
+        self.ops.vendor_credits.push(VendorCredit {
+            id,
+            expense,
+            vendor: e.vendor,
+            date: date.into(),
+            net,
+            hst,
+            itc,
+            applied,
+            refunded: 0,
+            reason: reason.into(),
+        });
+        self.log(format!("Supplier return VCR-{id} · {reason}"));
+        Ok(())
+    }
+    pub fn vendor_credit_available(&self, id: u64) -> i64 {
+        self.ops
+            .vendor_credits
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| {
+                c.net + c.hst
+                    - c.applied
+                    - c.refunded
+                    - self
+                        .ops
+                        .vendor_allocations
+                        .iter()
+                        .filter(|a| a.source == id)
+                        .map(|a| a.amount)
+                        .sum::<i64>()
+            })
+            .unwrap_or(0)
+    }
+    pub fn apply_vendor_credit(
+        &mut self,
+        id: u64,
+        bill: u64,
+        amount: i64,
+        date: &str,
+    ) -> Result<(), String> {
+        valid_amount(amount)?;
+        valid_date(date)?;
+        let c = self
+            .ops
+            .vendor_credits
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or("Supplier credit missing")?
+            .clone();
+        let e = self
+            .expenses
+            .iter()
+            .find(|e| e.id == bill)
+            .ok_or("Bill missing")?
+            .clone();
+        if c.vendor != e.vendor
+            || amount > self.vendor_credit_available(id)
+            || amount > self.bill_balance(&e)
+        {
+            return Err(
+                "Credit and bill must belong to the same supplier and have enough balance".into(),
+            );
+        }
+        self.source_post(
+            "General",
+            date,
+            &format!("VCR-{id}"),
+            &format!("Apply supplier credit to EXP-{bill}"),
+            vec![
+                ("Accounts payable".into(), amount),
+                ("Vendor credits".into(), -amount),
+            ],
+        )?;
+        self.ops.vendor_allocations.push(Allocation {
+            tax: 0,
+            source: id,
+            invoice: bill,
+            amount,
+            date: date.into(),
+        });
+        self.log(format!("Supplier credit {id} applied to bill {bill}"));
+        Ok(())
+    }
+    pub fn vendor_refund(
+        &mut self,
+        id: u64,
+        amount: i64,
+        account: &str,
+        date: &str,
+    ) -> Result<(), String> {
+        valid_amount(amount)?;
+        valid_date(date)?;
+        self.bank_valid(account)?;
+        let _credit = self
+            .ops
+            .vendor_credits
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or("Vendor credit not found")?
+            .clone();
+        if amount > self.vendor_credit_available(id) {
+            return Err("Refund exceeds supplier credit".into());
+        }
+        self.source_post(
+            "Cash receipts",
+            date,
+            &format!("VCR-{id}"),
+            "Supplier refund received",
+            vec![(account.into(), amount), ("Vendor credits".into(), -amount)],
+        )?;
+        self.ops
+            .vendor_credits
+            .iter_mut()
+            .find(|c| c.id == id)
+            .unwrap()
+            .refunded += amount;
+        self.log(format!("Supplier refund VCR-{id} · {}", money(amount)));
+        Ok(())
+    }
+    pub fn generate_recurring(&mut self, id: u64, asof: &str) -> Result<(), String> {
+        valid_date(asof)?;
+        let r = self
+            .ops
+            .recurring
+            .iter()
+            .find(|r| r.id == id)
+            .ok_or("Template not found")?
+            .clone();
+        if !r.enabled || r.next_date.as_str() > asof {
+            return Err("This recurring purchase is not due".into());
+        }
+        let e = Expense {
+            id: 0,
+            vendor: r.vendor.clone(),
+            category: r.category.clone(),
+            date: r.next_date.clone(),
+            due: r.next_date.clone(),
+            net: r.net,
+            hst: r.hst,
+            claimable: r.claimable,
+            paid: false,
+            memo: format!("Recurring template {id}"),
+            voided: false,
+        };
+        self.book_purchase(
+            e,
+            vec![PurchaseLine {
+                expense: 0,
+                description: "Recurring charge".into(),
+                category: r.category,
+                net: r.net,
+                hst: r.hst,
+                claimable: r.claimable,
+            }],
+            &self.ops.bank.clone(),
+        )?;
+        let next = next_month(&r.next_date, r.months.max(1))?;
+        self.ops
+            .recurring
+            .iter_mut()
+            .find(|r| r.id == id)
+            .unwrap()
+            .next_date = next;
+        Ok(())
+    }
+    pub fn acquire_asset(&mut self, mut a: Asset, hst: i64, account: &str) -> Result<(), String> {
+        valid_amount(a.cost)?;
+        valid_date(&a.date)?;
+        self.bank_valid(account)?;
+        if a.name.trim().is_empty()
+            || a.months == 0
+            || a.residual < 0
+            || a.residual > a.cost
+            || hst < 0
+        {
+            return Err("Check asset name, cost, useful life, and residual value".into());
+        }
+        a.id = self.id();
+        self.source_post(
+            "Purchases",
+            &a.date,
+            &format!("ASSET-{}", a.id),
+            &a.name,
+            vec![
+                ("Equipment".into(), a.cost),
+                ("HST recoverable".into(), hst),
+                (account.into(), -a.cost - hst),
+            ],
+        )?;
+        self.log(format!("Asset acquired · {}", a.name));
+        self.ops.assets.push(a);
+        Ok(())
+    }
+    pub fn depreciate(&mut self, id: u64, through: &str) -> Result<(), String> {
+        valid_date(through)?;
+        let a = self
+            .ops
+            .assets
+            .iter()
+            .find(|a| a.id == id)
+            .ok_or("Asset not found")?
+            .clone();
+        let mut count = 0;
+        for n in 1..=a.months {
+            let date = next_month(&a.date, n)?;
+            if date.as_str() > through {
+                break;
+            }
+            let month = date[..7].to_string();
+            if a.posted_months.contains(&month) {
+                continue;
+            }
+            let base = (a.cost - a.residual) / a.months as i64;
+            let amount = if n == a.months {
+                a.cost - a.residual - base * (a.months as i64 - 1)
+            } else {
+                base
+            };
+            if amount > 0 {
+                self.source_post(
+                    "General",
+                    &date,
+                    &format!("DEP-ASSET-{id}"),
+                    &format!("Depreciation · {}", a.name),
+                    vec![
+                        ("Depreciation".into(), amount),
+                        ("Accumulated depreciation".into(), -amount),
+                    ],
+                )?;
+            }
+            self.ops
+                .assets
+                .iter_mut()
+                .find(|a| a.id == id)
+                .unwrap()
+                .posted_months
+                .push(month);
+            count += 1;
+        }
+        self.log(format!(
+            "Asset {id} · {count} depreciation period(s) posted"
+        ));
+        Ok(())
+    }
+    pub fn propose_interest(&mut self, asof: &str) -> Result<usize, String> {
+        valid_date(asof)?;
+        if !self.ops.interest_enabled || !self.ops.interest_approved {
+            return Ok(0);
+        }
+        let bps = cents(&self.settings.annual_rate)?;
+        if !(0..=6000).contains(&bps) {
+            return Err("Check the annual interest rate".into());
+        }
+        let mut count = 0;
+        for i in self
+            .invoices
+            .clone()
+            .into_iter()
+            .filter(|i| i.status == "Posted" && !i.imported)
+        {
+            let rule = self.ops.interest_rules.iter().find(|r| r.invoice == i.id);
+            let mode = rule.map(|r| r.mode.as_str()).unwrap_or("Default");
+            if mode == "Never" || (mode != "Always" && i.date < self.settings.cutoff) {
+                continue;
+            }
+            let grace = rule.map(|r| r.grace).unwrap_or(self.settings.grace as i64);
+            let start = (NaiveDate::parse_from_str(&i.due, "%Y-%m-%d")
+                .map_err(|_| "Invalid due date")?
+                + Duration::days(grace.max(0)))
+            .to_string();
+            for n in 1..=1200 {
+                let date = next_month(&start, n)?;
+                if date.as_str() > asof {
+                    break;
+                }
+                if self
+                    .ops
+                    .interest
+                    .iter()
+                    .any(|x| x.invoice == i.id && x.date == date)
+                {
+                    continue;
+                }
+                let principal = self.invoice_balance_at(&i, &date)
+                    + self
+                        .ops
+                        .interest
+                        .iter()
+                        .filter(|x| x.invoice == i.id && x.date < date && x.status == "Posted")
+                        .map(|x| {
+                            x.amount
+                                - self
+                                    .ops
+                                    .interest_payments
+                                    .iter()
+                                    .filter(|p| p.interest == x.id && p.date < date)
+                                    .map(|p| p.amount)
+                                    .sum::<i64>()
+                        })
+                        .sum::<i64>();
+                if principal <= 0 {
+                    continue;
+                }
+                let amount = ((principal as i128 * bps as i128 + 60000) / 120000) as i64;
+                if amount == 0 {
+                    continue;
+                }
+                let id = self.id();
+                self.ops.interest.push(Interest {
+                    id,
+                    invoice: i.id,
+                    date: date.clone(),
+                    amount,
+                    status: "Proposed".into(),
+                    reason: String::new(),
+                    paid: 0,
+                    waived_date: String::new(),
+                });
+                if self.ops.interest_auto_post
+                    && (self.settings.lock_date.is_empty() || date > self.settings.lock_date)
+                {
+                    self.post_interest(id)?
+                }
+                count += 1;
+            }
+        }
+        if count > 0 {
+            self.log(format!("Generated {count} monthly interest proposal(s)"))
+        }
+        Ok(count)
+    }
+    pub fn invoice_balance_at(&self, i: &Invoice, asof: &str) -> i64 {
+        if i.status != "Posted" || i.date.as_str() > asof {
+            return 0;
+        }
+        i.total()
+            - self
+                .payments
+                .iter()
+                .filter(|p| p.invoice == i.id && p.date.as_str() <= asof)
+                .map(|p| p.amount)
+                .sum::<i64>()
+            - self
+                .ops
+                .deposit_allocations
+                .iter()
+                .chain(self.ops.credit_allocations.iter())
+                .filter(|a| a.invoice == i.id && a.date.as_str() <= asof)
+                .map(|a| a.amount)
+                .sum::<i64>()
+    }
+    pub fn post_interest(&mut self, id: u64) -> Result<(), String> {
+        let x = self
+            .ops
+            .interest
+            .iter()
+            .find(|x| x.id == id && x.status == "Proposed")
+            .ok_or("Only proposed interest can be posted")?
+            .clone();
+        valid_amount(x.amount)?;
+        self.source_post(
+            "General",
+            &x.date,
+            &format!("INT-{id}"),
+            &format!("Interest · invoice {}", x.invoice),
+            vec![
+                ("Accounts receivable".into(), x.amount),
+                ("Interest revenue".into(), -x.amount),
+            ],
+        )?;
+        self.ops
+            .interest
+            .iter_mut()
+            .find(|x| x.id == id)
+            .unwrap()
+            .status = "Posted".into();
+        self.log(format!("Interest INT-{id} posted · {}", money(x.amount)));
+        Ok(())
+    }
+    pub fn waive_interest(&mut self, id: u64, reason: &str) -> Result<(), String> {
+        if reason.trim().is_empty() {
+            return Err("Enter a cancellation or waiver reason".into());
+        }
+        let x = self
+            .ops
+            .interest
+            .iter()
+            .find(|x| x.id == id)
+            .ok_or("Charge not found")?
+            .clone();
+        if ["Waived", "Cancelled"].contains(&x.status.as_str()) || x.paid > 0 {
+            return Err("Paid or already waived interest cannot be waived".into());
+        }
+        if x.status == "Posted" {
+            self.source_post(
+                "General",
+                &today(),
+                &format!("INT-{id}"),
+                reason,
+                vec![
+                    ("Accounts receivable".into(), -x.amount),
+                    ("Interest revenue".into(), x.amount),
+                ],
+            )?
+        }
+        let x = self.ops.interest.iter_mut().find(|x| x.id == id).unwrap();
+        x.status = if x.status == "Posted" {
+            "Waived"
+        } else {
+            "Cancelled"
+        }
+        .into();
+        x.reason = reason.into();
+        x.waived_date = today();
+        self.log(format!("Interest INT-{id} cancelled/waived · {reason}"));
+        Ok(())
+    }
+    pub fn pay_interest(
+        &mut self,
+        id: u64,
+        amount: i64,
+        account: &str,
+        date: &str,
+    ) -> Result<(), String> {
+        valid_amount(amount)?;
+        valid_date(date)?;
+        self.bank_valid(account)?;
+        let x = self
+            .ops
+            .interest
+            .iter()
+            .find(|x| x.id == id && x.status == "Posted")
+            .ok_or("Posted interest not found")?
+            .clone();
+        if amount > x.amount - x.paid {
+            return Err("Payment exceeds interest balance".into());
+        }
+        self.source_post(
+            "Cash receipts",
+            date,
+            &format!("INT-{id}"),
+            "Interest payment",
+            vec![
+                (account.into(), amount),
+                ("Accounts receivable".into(), -amount),
+            ],
+        )?;
+        self.ops
+            .interest
+            .iter_mut()
+            .find(|x| x.id == id)
+            .unwrap()
+            .paid += amount;
+        self.ops.interest_payments.push(InterestPayment {
+            interest: id,
+            date: date.into(),
+            amount,
+        });
+        self.log(format!("Interest INT-{id} paid · {}", money(amount)));
+        Ok(())
+    }
+    pub fn transfer(
+        &mut self,
+        from: &str,
+        to: &str,
+        amount: i64,
+        date: &str,
+        memo: &str,
+    ) -> Result<(), String> {
+        valid_amount(amount)?;
+        valid_date(date)?;
+        self.bank_valid(from)?;
+        self.bank_valid(to)?;
+        if from == to {
+            return Err("Choose different source and destination accounts".into());
+        }
+        let id = self.id();
+        self.source_post(
+            "General",
+            date,
+            &format!("TRF-{id}"),
+            memo,
+            vec![(from.into(), -amount), (to.into(), amount)],
+        )?;
+        self.log(format!("Transfer {from} → {to} · {}", money(amount)));
+        Ok(())
+    }
+    pub fn bank_entries(&self, account: &str, through: &str) -> Vec<(usize, String, String, i64)> {
+        self.journal
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.date.as_str() <= through)
+            .filter_map(|(n, e)| {
+                let a = e
+                    .splits
+                    .iter()
+                    .filter(|s| s.0 == account)
+                    .map(|s| s.1)
+                    .sum::<i64>();
+                if a != 0 {
+                    Some((
+                        n,
+                        e.date.clone(),
+                        format!("{} · {}", e.reference, e.memo),
+                        a,
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+    pub fn import_bank(&mut self, rows: Vec<BankRow>) -> Result<usize, String> {
+        let mut count = 0;
+        for mut r in rows {
+            valid_date(&r.date)?;
+            self.bank_valid(&r.account)?;
+            if r.amount == 0 {
+                continue;
+            }
+            if self
+                .ops
+                .bank_rows
+                .iter()
+                .any(|old| old.account == r.account && old.fingerprint == r.fingerprint)
+            {
+                continue;
+            }
+            r.id = self.id();
+            r.matched = None;
+            self.ops.bank_rows.push(r);
+            count += 1;
+        }
+        self.log(format!("Imported {count} bank CSV transaction(s)"));
+        Ok(count)
+    }
+    pub fn match_bank(&mut self, row: u64, entry: usize) -> Result<(), String> {
+        let r = self
+            .ops
+            .bank_rows
+            .iter()
+            .find(|r| r.id == row)
+            .ok_or("Bank row not found")?
+            .clone();
+        let e = self.journal.get(entry).ok_or("Journal entry not found")?;
+        let amount = e
+            .splits
+            .iter()
+            .filter(|s| s.0 == r.account)
+            .map(|s| s.1)
+            .sum::<i64>();
+        if amount != r.amount {
+            return Err("The ledger amount does not match this bank transaction".into());
+        }
+        if self
+            .ops
+            .bank_rows
+            .iter()
+            .any(|x| x.id != row && x.account == r.account && x.matched == Some(entry))
+        {
+            return Err("That ledger transaction is already matched".into());
+        }
+        self.ops
+            .bank_rows
+            .iter_mut()
+            .find(|r| r.id == row)
+            .unwrap()
+            .matched = Some(entry);
+        self.log(format!(
+            "Bank row {row} matched to ledger entry {}",
+            entry + 1
+        ));
+        Ok(())
+    }
+    pub fn categorize_bank(&mut self, row: u64, category: &str) -> Result<(), String> {
+        let r = self
+            .ops
+            .bank_rows
+            .iter()
+            .find(|r| r.id == row)
+            .ok_or("Bank row not found")?
+            .clone();
+        if r.matched.is_some() {
+            return Err("This bank transaction is already matched".into());
+        }
+        if category == r.account
+            || [
+                "Accounts receivable",
+                "Accounts payable",
+                "HST payable",
+                "HST recoverable",
+            ]
+            .contains(&category)
+        {
+            return Err("Use the payment, bill, or tax workflow for control accounts".into());
+        }
+        if !self
+            .ops
+            .accounts
+            .iter()
+            .any(|a| a.name == category && a.active)
+        {
+            return Err("Select an active category".into());
+        }
+        let idx = self.journal.len();
+        self.source_post(
+            "General",
+            &r.date,
+            &format!("BANK-{}", r.id),
+            &r.description,
+            vec![(r.account.clone(), r.amount), (category.into(), -r.amount)],
+        )?;
+        self.match_bank(row, idx)?;
+        Ok(())
+    }
+    pub fn reconcile(
+        &mut self,
+        account: &str,
+        date: &str,
+        opening: i64,
+        closing: i64,
+        entries: Vec<usize>,
+    ) -> Result<(), String> {
+        valid_date(date)?;
+        self.bank_valid(account)?;
+        if let Some(prev) = self
+            .ops
+            .reconciliations
+            .iter()
+            .filter(|r| r.account == account)
+            .max_by(|a, b| a.date.cmp(&b.date))
+        {
+            if date <= prev.date.as_str() || opening != prev.closing {
+                return Err("Start after the last reconciliation and use its closing balance as the opening balance".into());
+            }
+        }
+        let unique = entries.into_iter().collect::<BTreeSet<_>>();
+        let mut change = 0;
+        for &n in &unique {
+            if self
+                .ops
+                .reconciliations
+                .iter()
+                .any(|r| r.account == account && r.entries.contains(&n))
+            {
+                return Err("A selected transaction is already reconciled".into());
+            }
+            let e = self.journal.get(n).ok_or("Transaction not found")?;
+            if e.date.as_str() > date {
+                return Err("Selected transaction is after the statement date".into());
+            }
+            change += e
+                .splits
+                .iter()
+                .filter(|s| s.0 == account)
+                .map(|s| s.1)
+                .sum::<i64>();
+        }
+        if opening + change != closing {
+            return Err(format!(
+                "Statement difference is {}. Select the correct cleared entries before finishing.",
+                money(closing - opening - change)
+            ));
+        }
+        let id = self.id();
+        self.ops.reconciliations.push(Reconciliation {
+            id,
+            account: account.into(),
+            date: date.into(),
+            opening,
+            closing,
+            entries: unique.into_iter().collect(),
+        });
+        self.log(format!(
+            "Reconciled {account} through {date} · {}",
+            money(closing)
+        ));
+        Ok(())
+    }
+    pub fn tax_adjust(
+        &mut self,
+        line: &str,
+        amount: i64,
+        date: &str,
+        reason: &str,
+    ) -> Result<(), String> {
+        valid_amount(amount)?;
+        valid_date(date)?;
+        if !["104", "107"].contains(&line) || reason.trim().is_empty() {
+            return Err("Choose adjustment line 104 or 107 and enter a reason".into());
+        }
+        let id = self.id();
+        let sign = if line == "104" { 1 } else { -1 };
+        self.source_post(
+            "Tax adjustments",
+            date,
+            &format!("HST-ADJ-{id}"),
+            reason,
+            vec![
+                ("Tax adjustments".into(), sign * amount),
+                ("HST payable".into(), -sign * amount),
+            ],
+        )?;
+        self.ops.tax_adjustments.push(TaxAdjustment {
+            id,
+            date: date.into(),
+            line: line.into(),
+            amount,
+            reason: reason.into(),
+        });
+        self.log(format!("HST line {line} adjustment · {reason}"));
+        Ok(())
+    }
+    pub fn tax_summary(&self, f: &str, t: &str) -> TaxReturn {
+        let (hst, itc, _) = self.hst_activity(f, t);
+        let added = self
+            .ops
+            .tax_adjustments
+            .iter()
+            .filter(|a| a.date.as_str() >= f && a.date.as_str() <= t && a.line == "104")
+            .map(|a| a.amount)
+            .sum();
+        let deducted = self
+            .ops
+            .tax_adjustments
+            .iter()
+            .filter(|a| a.date.as_str() >= f && a.date.as_str() <= t && a.line == "107")
+            .map(|a| a.amount)
+            .sum();
+        TaxReturn {
+            from: f.into(),
+            to: t.into(),
+            revenue: self.revenue(f, t)
+                + self
+                    .ops
+                    .deposits
+                    .iter()
+                    .filter(|p| {
+                        p.kind == "Prepayment" && p.date.as_str() >= f && p.date.as_str() <= t
+                    })
+                    .map(|p| p.prepaid_net)
+                    .sum::<i64>()
+                - self
+                    .ops
+                    .deposit_allocations
+                    .iter()
+                    .filter(|a| {
+                        a.date.as_str() >= f
+                            && a.date.as_str() <= t
+                            && self
+                                .ops
+                                .deposits
+                                .iter()
+                                .any(|p| p.id == a.source && p.kind == "Prepayment")
+                    })
+                    .map(|a| a.amount - a.tax)
+                    .sum::<i64>()
+                - self
+                    .ops
+                    .refunds
+                    .iter()
+                    .filter(|r| {
+                        r.kind == "Deposit"
+                            && r.date.as_str() >= f
+                            && r.date.as_str() <= t
+                            && self
+                                .ops
+                                .deposits
+                                .iter()
+                                .any(|p| p.id == r.source && p.kind == "Prepayment")
+                    })
+                    .map(|r| r.amount - r.tax)
+                    .sum::<i64>(),
+            hst,
+            itc,
+            added,
+            deducted,
+            net: hst + added - itc - deducted,
+            ..Default::default()
+        }
+    }
+    pub fn tax_remit(
+        &mut self,
+        amount: i64,
+        account: &str,
+        date: &str,
+        refund: bool,
+        reason: &str,
+    ) -> Result<(), String> {
+        valid_amount(amount)?;
+        valid_date(date)?;
+        self.bank_valid(account)?;
+        let sign = if refund { -1 } else { 1 };
+        let id = self.id();
+        self.source_post(
+            "Tax remittances",
+            date,
+            &format!("HST-PAY-{id}"),
+            reason,
+            vec![
+                ("HST payable".into(), sign * amount),
+                (account.into(), -sign * amount),
+            ],
+        )?;
+        self.log(format!(
+            "HST remittance/refund {} · {reason}",
+            money(amount)
+        ));
+        Ok(())
+    }
+    pub fn save_tax_return(&mut self, mut r: TaxReturn) -> Result<(), String> {
+        valid_date(&r.from)?;
+        valid_date(&r.to)?;
+        if r.from > r.to
+            || self
+                .ops
+                .tax_returns
+                .iter()
+                .any(|old| old.from <= r.to && old.to >= r.from)
+        {
+            return Err("This period overlaps an already saved return".into());
+        }
+        r.id = self.id();
+        r.filed_date = today();
+        r.net = r.hst + r.added - r.itc - r.deducted - r.instalments - r.rebates;
+        self.log(format!("HST return snapshot saved {} to {}", r.from, r.to));
+        self.ops.tax_returns.push(r);
+        Ok(())
+    }
+    pub fn trial_balance(&self, f: &str, t: &str) -> Vec<(String, String, i64)> {
+        let mut names = self
+            .ops
+            .accounts
+            .iter()
+            .map(|a| (a.name.clone(), a.kind.clone()))
+            .collect::<BTreeMap<_, _>>();
+        for e in &self.journal {
+            for (a, _) in &e.splits {
+                names.entry(a.clone()).or_insert("Unclassified".into());
+            }
+        }
+        names
+            .into_iter()
+            .map(|(a, k)| {
+                let n = self.account(&a, f, t);
+                (a, k, n)
+            })
+            .collect()
+    }
+    pub fn cash_flow(&self, f: &str, t: &str) -> (i64, i64, i64) {
+        let mut op = 0;
+        let mut inv = 0;
+        let mut fin = 0;
+        let cash = self
+            .ops
+            .accounts
+            .iter()
+            .filter(|a| a.cash)
+            .map(|a| a.name.as_str())
+            .collect::<BTreeSet<_>>();
+        for e in self
+            .journal
+            .iter()
+            .filter(|e| e.date.as_str() >= f && e.date.as_str() <= t)
+        {
+            let change = e
+                .splits
+                .iter()
+                .filter(|s| cash.contains(s.0.as_str()))
+                .map(|s| s.1)
+                .sum::<i64>();
+            if e.splits
+                .iter()
+                .any(|s| ["Equipment", "Accumulated depreciation"].contains(&s.0.as_str()))
+            {
+                inv += change
+            } else if e.splits.iter().any(|s| {
+                [
+                    "Owner contributions",
+                    "Owner draws",
+                    "Loan payable",
+                    "Opening balance equity",
+                ]
+                .contains(&s.0.as_str())
+            }) {
+                fin += change
+            } else {
+                op += change
+            }
+        }
+        (op, inv, fin)
+    }
+    pub fn opening_balance(
+        &mut self,
+        account: &str,
+        amount: i64,
+        date: &str,
+        memo: &str,
+    ) -> Result<(), String> {
+        valid_date(date)?;
+        if amount == 0
+            || [
+                "Accounts receivable",
+                "Accounts payable",
+                "Opening balance equity",
+            ]
+            .contains(&account)
+        {
+            return Err(
+                "Use customer/vendor opening workflows for receivable/payable balances".into(),
+            );
+        }
+        self.source_post(
+            "Opening balances",
+            date,
+            "OPENING",
+            memo,
+            vec![
+                (account.into(), amount),
+                ("Opening balance equity".into(), -amount),
+            ],
+        )?;
+        self.log(format!("Opening balance {account} · {}", money(amount)));
+        Ok(())
+    }
+    pub fn opening_customer(
+        &mut self,
+        customer: u64,
+        amount: i64,
+        date: &str,
+        memo: &str,
+    ) -> Result<(), String> {
+        valid_amount(amount)?;
+        valid_date(date)?;
+        let c = self
+            .customers
+            .iter()
+            .find(|c| c.id == customer && !c.vehicles.is_empty())
+            .ok_or("Customer needs a vehicle")?;
+        let _ = c;
+        let id = self.id();
+        let number = format!("OPEN-AR-{id}");
+        self.source_post(
+            "Opening balances",
+            date,
+            &number,
+            memo,
+            vec![
+                ("Accounts receivable".into(), amount),
+                ("Opening balance equity".into(), -amount),
+            ],
+        )?;
+        self.invoices.push(Invoice {
+            id,
+            number,
+            customer,
+            vehicle: 0,
+            mileage: String::new(),
+            date: date.into(),
+            due: date.into(),
+            lines: vec![Line {
+                description: memo.into(),
+                category: "Opening balance".into(),
+                qty: 1,
+                price: amount,
+                taxable: false,
+                hours: 0,
+                employee: String::new(),
+            }],
+            discount: 0,
+            rate: 0,
+            note: memo.into(),
+            status: "Posted".into(),
+            imported: true,
+            tax_override: None,
+        });
+        self.ops.imported_openings.push(id);
+        self.log(format!("Customer opening receivable · {}", money(amount)));
+        Ok(())
+    }
+    pub fn statement_rows(
+        &self,
+        customer: u64,
+        vehicle: Option<usize>,
+    ) -> Vec<(String, String, String, i64)> {
+        let mut rows = vec![];
+        for i in self.invoices.iter().filter(|i| {
+            i.customer == customer
+                && i.status == "Posted"
+                && vehicle.map(|v| v == i.vehicle).unwrap_or(true)
+        }) {
+            rows.push((
+                i.date.clone(),
+                i.number.clone(),
+                "Invoice".into(),
+                i.total(),
+            ));
+            for p in self.payments.iter().filter(|p| p.invoice == i.id) {
+                rows.push((
+                    p.date.clone(),
+                    i.number.clone(),
+                    format!("Payment · {}", p.method),
+                    -p.amount,
+                ))
+            }
+            for a in self
+                .ops
+                .deposit_allocations
+                .iter()
+                .chain(self.ops.credit_allocations.iter())
+                .filter(|a| a.invoice == i.id)
+            {
+                rows.push((
+                    a.date.clone(),
+                    i.number.clone(),
+                    "Deposit / credit applied".into(),
+                    -a.amount,
+                ))
+            }
+            for x in
+                self.ops.interest.iter().filter(|x| {
+                    x.invoice == i.id && ["Posted", "Waived"].contains(&x.status.as_str())
+                })
+            {
+                rows.push((
+                    x.date.clone(),
+                    format!("INT-{}", x.id),
+                    "Interest charge".into(),
+                    x.amount,
+                ));
+                if x.status == "Waived" {
+                    rows.push((
+                        x.waived_date.clone(),
+                        format!("INT-{}", x.id),
+                        "Interest waived".into(),
+                        -x.amount,
+                    ))
+                }
+                for payment in self
+                    .ops
+                    .interest_payments
+                    .iter()
+                    .filter(|p| p.interest == x.id)
+                {
+                    rows.push((
+                        payment.date.clone(),
+                        format!("INT-{}", x.id),
+                        "Interest paid".into(),
+                        -payment.amount,
+                    ));
+                }
+            }
+        }
+        rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        rows
+    }
+}
