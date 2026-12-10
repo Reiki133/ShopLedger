@@ -81,6 +81,8 @@ pub struct Customer {
     pub email: String,
     pub phone: String,
     pub address: String,
+    #[serde(default)]
+    pub payment_terms_id: Option<u64>,
     pub vehicles: Vec<Vehicle>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -412,6 +414,14 @@ impl Data {
         let id = i.id;
         let posted = i.status == "Posted";
         self.invoices.push(i);
+        let saved = self.invoices.last().unwrap().clone();
+        if !self.is_estimate(&saved) {
+            self.record_invoice_event(
+                &saved,
+                if posted { "Posted" } else { "Draft saved" },
+                "Document created",
+            );
+        }
         if posted {
             self.snapshot_invoice(id);
         } else if self
@@ -491,6 +501,15 @@ impl Data {
             .find(|i| i.id == id)
             .unwrap()
             .status = "Voided".into();
+        if !self.is_estimate(&i) {
+            let voided = self
+                .invoices
+                .iter()
+                .find(|invoice| invoice.id == id)
+                .unwrap()
+                .clone();
+            self.record_invoice_event(&voided, "Voided", reason);
+        }
         if self.is_estimate(&i) {
             self.ensure_estimate_meta(id, true);
             self.record_estimate_event(id, "Voided", reason);
@@ -594,6 +613,7 @@ impl Data {
                 ),
                 phone: "(416) 555-0100".into(),
                 address: "Ontario".into(),
+                payment_terms_id: None,
                 vehicles: vec![Vehicle {
                     name: v.into(),
                     plate: p.into(),

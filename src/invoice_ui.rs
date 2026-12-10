@@ -10,6 +10,7 @@ pub(super) struct WorkflowState {
     pub vehicle: Vehicle,
     pub valid_until: String,
     pub expiry_custom: bool,
+    pub due_custom: bool,
     pub list_mode: usize,
     pub document_customer: Option<u64>,
     pub customer_filter: String,
@@ -29,6 +30,7 @@ impl ShopApp {
         self.flow.vehicle = Vehicle::default();
         self.flow.valid_until = plus_days(&self.invoice_date, self.d.ops.estimate_valid_days);
         self.flow.expiry_custom = false;
+        self.flow.due_custom = false;
         self.flow.item_query.clear();
         self.invoice_vehicle = usize::MAX;
         if let Some(id) = self.flow.document_customer.filter(|_| self.page == 1) {
@@ -48,6 +50,9 @@ impl ShopApp {
         self.flow.adding_vehicle = c.vehicles.is_empty();
         self.invoice_vehicle = usize::MAX;
         self.mileage.clear();
+        if !self.flow.due_custom && !self.estimate {
+            self.due = self.d.customer_due_date(id, &self.invoice_date);
+        }
         if c.vehicles.len() == 1 {
             self.select_invoice_vehicle(0);
         }
@@ -78,6 +83,7 @@ impl ShopApp {
             .unwrap_or_default();
         self.flow.adding_vehicle = false;
         self.flow.expiry_custom = true;
+        self.flow.due_custom = true;
         if let Some(i) = self
             .d
             .invoices
@@ -397,9 +403,15 @@ impl ShopApp {
             let edited = ui
                 .add(TextEdit::singleline(&mut self.invoice_date).desired_width(110.))
                 .changed();
-            if edited && self.estimate && !self.flow.expiry_custom {
-                self.flow.valid_until =
-                    plus_days(&self.invoice_date, self.d.ops.estimate_valid_days);
+            if edited {
+                if self.estimate && !self.flow.expiry_custom {
+                    self.flow.valid_until =
+                        plus_days(&self.invoice_date, self.d.ops.estimate_valid_days);
+                } else if !self.estimate && !self.flow.due_custom {
+                    self.due = self
+                        .d
+                        .customer_due_date(self.invoice_customer, &self.invoice_date);
+                }
             }
             if self.estimate {
                 ui.label("Valid through");
@@ -412,7 +424,12 @@ impl ShopApp {
                 muted(ui, "Open estimates expire after this date.");
             } else {
                 ui.label("Payment due");
-                ui.add(TextEdit::singleline(&mut self.due).desired_width(110.));
+                if ui
+                    .add(TextEdit::singleline(&mut self.due).desired_width(110.))
+                    .changed()
+                {
+                    self.flow.due_custom = true;
+                }
             }
             muted(ui, "YYYY-MM-DD");
         });
@@ -486,7 +503,9 @@ impl ShopApp {
     pub(super) fn open_estimate_conversion(&mut self, i: &Invoice) {
         self.selected = i.id;
         self.flow.conversion_date = today();
-        self.flow.conversion_due = plus_days(&today(), self.d.ops.default_terms);
+        self.flow.conversion_due = self
+            .d
+            .customer_due_date(i.customer, &self.flow.conversion_date);
         self.flow.conversion_mileage = i.mileage.clone();
         self.error.clear();
         self.dialog = "convert_estimate".into();

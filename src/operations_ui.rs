@@ -122,6 +122,8 @@ pub(super) struct WorkState {
     policy_approved: bool,
     pub markup_cost: String,
     pub markup_percent: String,
+    pub new_terms_name: String,
+    pub new_terms_days: i64,
     pub share: Option<SharedViewer>,
     pub share_port: u16,
 }
@@ -447,6 +449,8 @@ impl Default for WorkState {
             policy_approved: false,
             markup_cost: String::new(),
             markup_percent: "30.00".into(),
+            new_terms_name: String::new(),
+            new_terms_days: 30,
             share: None,
             share_port: 8765,
         }
@@ -860,6 +864,13 @@ impl ShopApp {
                 self.work.date = today();
                 self.dialog = "money".into()
             }
+            if i.status == "Posted" && ui.button("Correct invoice").clicked() {
+                self.load_edit_invoice(i);
+                self.work.action = "correct_invoice".into();
+                self.work.date = today();
+                self.reason.clear();
+                self.work.save_draft = false;
+            }
             if ui.button("Statement").clicked() {
                 self.work.party = i.customer;
                 self.work.statement_vehicle = Some(i.vehicle);
@@ -914,8 +925,50 @@ impl ShopApp {
                 }
             });
         }
+        if !self.d.is_estimate(i) {
+            CollapsingHeader::new("Invoice audit & saved versions")
+                .default_open(true)
+                .show(ui, |ui| {
+                    let events = self
+                        .d
+                        .ops
+                        .invoice_events
+                        .iter()
+                        .filter(|event| event.invoice == i.id)
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    if events.is_empty() {
+                        muted(ui, "This invoice predates document history. Its current version is retained.");
+                    }
+                    for (index, event) in events.iter().enumerate().rev() {
+                        ui.push_id(index, |ui| {
+                            ui.label(RichText::new(format!("{} · {}", event.time, event.action)).strong());
+                            if !event.reason.is_empty() {
+                                muted(ui, &event.reason);
+                            }
+                            CollapsingHeader::new(format!(
+                                "Saved version · {} · {}",
+                                event.snapshot.number,
+                                money(event.snapshot.total())
+                            ))
+                            .show(ui, |ui| {
+                                ui.label(format!("{} · {}", event.customer_name, event.vehicle_name));
+                                ui.label(format!(
+                                    "Invoice date {} · due {} · status {}",
+                                    event.snapshot.date, event.snapshot.due, event.snapshot.status
+                                ));
+                                for line in &event.snapshot.lines {
+                                    report_row(ui, &line.description, line.net(), false);
+                                }
+                                report_row(ui, "Saved total", event.snapshot.total(), true);
+                            });
+                        });
+                    }
+                });
+        }
     }
     fn load_edit_invoice(&mut self, i: &Invoice) {
+        self.work.action.clear();
         self.work.edit_invoice = i.id;
         self.invoice_customer = i.customer;
         self.invoice_vehicle = i.vehicle;
@@ -1534,6 +1587,7 @@ impl ShopApp {
                 for v in &self.d.ops.vendors {
                     if ui.selectable_label(false, &v.name).clicked() {
                         self.expense.vendor = v.name.clone();
+                        self.expense.due = self.d.vendor_due_date(&v.name, &self.expense.date);
                         if let Some(l) = self.work.purchase_lines.first_mut() {
                             l.category = v.category.clone();
                         }
@@ -1542,7 +1596,17 @@ impl ShopApp {
             });
         ui.horizontal(|ui| {
             ui.label("Date");
-            ui.add(TextEdit::singleline(&mut self.expense.date).desired_width(115.));
+            let previous_date = self.expense.date.clone();
+            let automatic_due = self.d.vendor_due_date(&self.expense.vendor, &previous_date);
+            if ui
+                .add(TextEdit::singleline(&mut self.expense.date).desired_width(115.))
+                .changed()
+                && self.expense.due == automatic_due
+            {
+                self.expense.due = self
+                    .d
+                    .vendor_due_date(&self.expense.vendor, &self.expense.date);
+            }
             ui.label("Due");
             ui.add(TextEdit::singleline(&mut self.expense.due).desired_width(115.));
             ui.checkbox(&mut self.expense.paid, "Paid now");
@@ -1857,6 +1921,12 @@ impl ShopApp {
                     ui.label(RichText::new(&v.name).size(18.).strong());
                     ui.label(&v.phone);
                     ui.label(&v.email);
+                    if let Some(terms) = self
+                        .d
+                        .payment_terms(v.payment_terms_id.or(self.d.ops.default_vendor_terms_id))
+                    {
+                        ui.label(RichText::new(format!("Terms: {}", terms.name)).color(MUTED));
+                    }
                     if ui.button("Edit").clicked() {
                         self.work.vendor = v.clone();
                         self.dialog = "vendor".into()
@@ -1900,6 +1970,35 @@ impl ShopApp {
         field(ui, "Email", &mut self.work.vendor.email);
         field(ui, "Phone", &mut self.work.vendor.phone);
         field(ui, "Address", &mut self.work.vendor.address);
+        let terms = self
+            .d
+            .ops
+            .payment_terms
+            .iter()
+            .filter(|terms| terms.active)
+            .cloned()
+            .collect::<Vec<_>>();
+        ComboBox::from_label("Payment terms")
+            .selected_text(
+                self.d
+                    .payment_terms(self.work.vendor.payment_terms_id)
+                    .map(|terms| terms.name.clone())
+                    .unwrap_or_else(|| "Use supplier default".into()),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut self.work.vendor.payment_terms_id,
+                    None,
+                    "Use supplier default",
+                );
+                for terms in &terms {
+                    ui.selectable_value(
+                        &mut self.work.vendor.payment_terms_id,
+                        Some(terms.id),
+                        format!("{} · {} days", terms.name, terms.net_days),
+                    );
+                }
+            });
         account_combo(
             ui,
             &self.d,
@@ -3088,11 +3187,66 @@ impl ShopApp {
                     Ok(())
                 });
             }
-            ui.add(
-                DragValue::new(&mut self.d.ops.default_terms)
-                    .range(0..=365)
-                    .suffix(" default payment terms (days)"),
-            );
+            ui.separator();
+            ui.label(RichText::new("Payment terms").size(18.).strong());
+            muted(ui, "Defaults apply when a customer or supplier card does not select its own terms. Due dates remain editable on each document.");
+            let active_terms = self
+                .d
+                .ops
+                .payment_terms
+                .iter()
+                .filter(|terms| terms.active)
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut customer_default = self.d.ops.default_customer_terms_id;
+            let mut vendor_default = self.d.ops.default_vendor_terms_id;
+            ComboBox::from_label("Default customer terms")
+                .selected_text(self.d.payment_terms(customer_default).map(|terms| terms.name.clone()).unwrap_or_else(|| "None".into()))
+                .show_ui(ui, |ui| {
+                    for terms in &active_terms {
+                        ui.selectable_value(&mut customer_default, Some(terms.id), format!("{} · {} days", terms.name, terms.net_days));
+                    }
+                });
+            ComboBox::from_label("Default supplier terms")
+                .selected_text(self.d.payment_terms(vendor_default).map(|terms| terms.name.clone()).unwrap_or_else(|| "None".into()))
+                .show_ui(ui, |ui| {
+                    for terms in &active_terms {
+                        ui.selectable_value(&mut vendor_default, Some(terms.id), format!("{} · {} days", terms.name, terms.net_days));
+                    }
+                });
+            if customer_default != self.d.ops.default_customer_terms_id
+                || vendor_default != self.d.ops.default_vendor_terms_id
+            {
+                self.commit(|d| {
+                    d.ops.default_customer_terms_id = customer_default;
+                    d.ops.default_vendor_terms_id = vendor_default;
+                    if let Some(days) = d.payment_terms(customer_default).map(|terms| terms.net_days) {
+                        d.ops.default_terms = days;
+                    }
+                    d.log("Default customer and supplier payment terms updated");
+                    Ok(())
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.add(TextEdit::singleline(&mut self.work.new_terms_name).hint_text("New terms name"));
+                ui.add(DragValue::new(&mut self.work.new_terms_days).range(0..=3650).suffix(" days"));
+                if ui.button("Add payment terms").clicked() {
+                    let name = self.work.new_terms_name.trim().to_string();
+                    let days = self.work.new_terms_days;
+                    self.commit(|d| {
+                        if name.is_empty() || d.ops.payment_terms.iter().any(|terms| terms.name.eq_ignore_ascii_case(&name)) {
+                            return Err("Enter a unique payment-terms name".into());
+                        }
+                        let id = d.ops.payment_terms.iter().map(|terms| terms.id).max().unwrap_or(0) + 1;
+                        d.ops.payment_terms.push(PaymentTerms { id, name: name.clone(), net_days: days, active: true });
+                        d.log(format!("Payment terms added · {name} · {days} days"));
+                        Ok(())
+                    });
+                    if self.error.is_empty() {
+                        self.work.new_terms_name.clear();
+                    }
+                }
+            });
             ui.add(
                 DragValue::new(&mut self.d.ops.invoice_start)
                     .range(1..=99999999)

@@ -345,6 +345,7 @@ impl ShopApp {
             && !self.unlock
     }
     fn new_invoice(&mut self) {
+        self.work.action.clear();
         self.work.edit_invoice = 0;
         self.work.invoice_number = String::new();
         self.work.save_draft = false;
@@ -353,8 +354,7 @@ impl ShopApp {
         self.mileage = String::new();
         self.lines = vec![EditLine::default()];
         self.invoice_date = today();
-        self.due = (Local::now().date_naive() + chrono::Duration::days(self.d.ops.default_terms))
-            .to_string();
+        self.due = self.d.customer_due_date(0, &self.invoice_date);
         self.note.clear();
         self.discount = "0.00".into();
         self.total_target.clear();
@@ -376,7 +376,7 @@ impl ShopApp {
             vendor: String::new(),
             category: "Parts & supplies".into(),
             date: today(),
-            due: today(),
+            due: self.d.vendor_due_date("", &today()),
             net: 0,
             hst: 0,
             claimable: 100,
@@ -1010,6 +1010,15 @@ impl ShopApp {
                                     self.dialog = "customer".into();
                                 }
                                 ui.label(RichText::new(&c.phone).color(MUTED));
+                                if let Some(terms) = self.d.payment_terms(
+                                    c.payment_terms_id.or(self.d.ops.default_customer_terms_id),
+                                ) {
+                                    ui.label(
+                                        RichText::new(format!("Terms: {}", terms.name))
+                                            .color(MUTED)
+                                            .size(12.),
+                                    );
+                                }
                             });
                         });
                         ui.add_space(10.);
@@ -1793,6 +1802,7 @@ impl ShopApp {
         }
     }
     fn invoice_editor(&mut self, ui: &mut Ui) {
+        let correction = self.work.action == "correct_invoice";
         self.popup_width(ui, 940.);
         ui.horizontal(|ui| {
             if self.work.edit_invoice == 0 {
@@ -1810,7 +1820,9 @@ impl ShopApp {
                 }
             } else {
                 ui.label(
-                    RichText::new(if self.estimate {
+                    RichText::new(if correction {
+                        "Correct posted invoice"
+                    } else if self.estimate {
                         "Edit estimate"
                     } else {
                         "Edit invoice draft"
@@ -1819,7 +1831,9 @@ impl ShopApp {
                     .strong(),
                 );
             }
-            ui.checkbox(&mut self.work.save_draft, "Keep as draft");
+            if !correction {
+                ui.checkbox(&mut self.work.save_draft, "Keep as draft");
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 badge(
                     ui,
@@ -1831,6 +1845,16 @@ impl ShopApp {
             });
         });
         ui.add_space(10.);
+        if correction {
+            ui.colored_label(ORANGE, "The original stays in this invoice's history. ShopLedger updates the accounting automatically when you save.");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Correction date");
+                ui.add(TextEdit::singleline(&mut self.work.date).desired_width(110.));
+                ui.label("Reason *");
+                ui.add(TextEdit::singleline(&mut self.reason).desired_width(420.));
+            });
+            ui.add_space(8.);
+        }
         self.invoice_party_picker(ui);
         ui.add_space(10.);
         self.document_dates(ui);
@@ -2003,7 +2027,12 @@ impl ShopApp {
             }
         });
         ui.add_space(12.);
-        if self.protect(&self.invoice_date) {
+        let protected_date = if correction {
+            &self.work.date
+        } else {
+            &self.invoice_date
+        };
+        if self.protect(protected_date) {
             ui.checkbox(
                 &mut self.unlock,
                 "This period is locked. Confirm entry into the closed period (logged).",
@@ -2024,7 +2053,9 @@ impl ShopApp {
                 "Choose a customer and vehicle, then add at least one priced line to save.",
             );
         }
-        let label = if self.work.save_draft {
+        let label = if correction {
+            "Save corrected invoice"
+        } else if self.work.save_draft {
             "Save draft"
         } else if self.estimate {
             "Save estimate"
@@ -2040,7 +2071,7 @@ impl ShopApp {
             )
             .clicked()
         {
-            if self.protect(&self.invoice_date) {
+            if self.protect(protected_date) {
                 self.error = "Confirm the closed-period entry first".into();
             } else {
                 match self.draft() {
@@ -2048,9 +2079,15 @@ impl ShopApp {
                         let expiry = self.flow.valid_until.clone();
                         let estimate = self.estimate;
                         let draft = self.work.save_draft;
+                        let correction_date = self.work.date.clone();
+                        let correction_reason = self.reason.clone();
                         let mut saved = None;
                         self.commit(|d| {
-                            let id = if i.id > 0 {
+                            let id = if correction {
+                                let id = i.id;
+                                d.correct_invoice(id, i, &correction_date, &correction_reason)?;
+                                id
+                            } else if i.id > 0 {
                                 let id = i.id;
                                 if i.status == "Posted" && !d.is_estimate(&i) {
                                     d.publish_draft(id, i)?
@@ -2070,6 +2107,7 @@ impl ShopApp {
                             Ok(())
                         });
                         if self.error.is_empty() {
+                            self.work.action.clear();
                             self.page = 1;
                             self.page_queries[1].clear();
                             self.flow.list_mode = if estimate { 1 } else { 0 };
@@ -2082,7 +2120,9 @@ impl ShopApp {
                             if let Some(id) = saved {
                                 self.view_invoice(id);
                             }
-                            self.notice = if draft {
+                            self.notice = if correction {
+                                "Invoice corrected. The original and corrected versions remain in its audit timeline."
+                            } else if draft {
                                 "Draft saved — continue when you're ready"
                             } else if estimate {
                                 "Estimate saved. Accept, renew, or convert it from here."
@@ -2253,6 +2293,35 @@ impl ShopApp {
         field(ui, "Email", &mut self.customer.email);
         field(ui, "Phone", &mut self.customer.phone);
         field(ui, "Billing address", &mut self.customer.address);
+        let terms = self
+            .d
+            .ops
+            .payment_terms
+            .iter()
+            .filter(|terms| terms.active)
+            .cloned()
+            .collect::<Vec<_>>();
+        ComboBox::from_label("Payment terms")
+            .selected_text(
+                self.d
+                    .payment_terms(self.customer.payment_terms_id)
+                    .map(|terms| terms.name.clone())
+                    .unwrap_or_else(|| "Use customer default".into()),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut self.customer.payment_terms_id,
+                    None,
+                    "Use customer default",
+                );
+                for terms in &terms {
+                    ui.selectable_value(
+                        &mut self.customer.payment_terms_id,
+                        Some(terms.id),
+                        format!("{} · {} days", terms.name, terms.net_days),
+                    );
+                }
+            });
         ui.separator();
         ui.label(RichText::new("Linked vehicles").size(18.).strong());
         for (k, v) in self.customer.vehicles.iter_mut().enumerate() {

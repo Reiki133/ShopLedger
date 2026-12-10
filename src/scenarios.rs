@@ -739,3 +739,98 @@ fn bank_csv_keeps_repeated_real_transactions_in_the_same_file() {
         d.ops.bank_rows[1].fingerprint
     );
 }
+
+#[test]
+fn party_payment_terms_override_separate_company_defaults() {
+    let mut d = books();
+    d.ops.default_customer_terms_id = Some(4); // Net 30
+    d.ops.default_vendor_terms_id = Some(3); // Net 15
+    assert_eq!(d.customer_due_date(1, "2027-01-01"), "2027-01-31");
+    assert_eq!(
+        d.vendor_due_date("Unknown supplier", "2027-01-01"),
+        "2027-01-16"
+    );
+
+    d.customers[0].payment_terms_id = Some(1); // Due on receipt
+    d.ops.vendors.push(Vendor {
+        id: 50,
+        name: "Extended supplier".into(),
+        payment_terms_id: Some(6), // Net 60
+        ..Default::default()
+    });
+    assert_eq!(d.customer_due_date(1, "2027-01-01"), "2027-01-01");
+    assert_eq!(
+        d.vendor_due_date("Extended supplier", "2027-01-01"),
+        "2027-03-02"
+    );
+}
+
+#[test]
+fn older_company_payment_days_migrate_to_named_defaults() {
+    let mut value = serde_json::to_value(Data::default()).unwrap();
+    let ops = value["ops"].as_object_mut().unwrap();
+    ops.insert("default_terms".into(), serde_json::json!(30));
+    ops.remove("payment_terms");
+    ops.remove("default_customer_terms_id");
+    ops.remove("default_vendor_terms_id");
+    ops.remove("invoice_events");
+    let mut restored: Data = serde_json::from_value(value).unwrap();
+    restored.normalize();
+    assert_eq!(restored.customer_terms_days(0), 30);
+    assert_eq!(restored.vendor_terms_days(""), 30);
+}
+
+#[test]
+fn correcting_a_posted_invoice_keeps_versions_and_balanced_entries() {
+    let mut d = books();
+    let id = sell(&mut d, "INV-CORRECT", 10000, "2027-01-01");
+    let original = d
+        .invoices
+        .iter()
+        .find(|invoice| invoice.id == id)
+        .unwrap()
+        .clone();
+    let mut corrected = original.clone();
+    corrected.lines[0].price = 12000;
+    corrected.note = "Corrected customer-approved scope".into();
+
+    d.correct_invoice(id, corrected, "2027-01-02", "Added approved service")
+        .unwrap();
+
+    let current = d.invoices.iter().find(|invoice| invoice.id == id).unwrap();
+    assert_eq!(current.lines[0].price, 12000);
+    let events = d
+        .ops
+        .invoice_events
+        .iter()
+        .filter(|event| event.invoice == id)
+        .collect::<Vec<_>>();
+    assert!(events
+        .iter()
+        .any(|event| event.action == "Posted" && event.snapshot.lines[0].price == 10000));
+    assert!(events
+        .iter()
+        .any(|event| event.action == "Corrected" && event.snapshot.lines[0].price == 12000));
+    assert_eq!(
+        d.account("Accounts receivable", "0000", "9999"),
+        current.total()
+    );
+    balanced(&d);
+}
+
+#[test]
+fn paid_invoice_must_resolve_allocations_before_correction() {
+    let mut d = books();
+    let id = sell(&mut d, "INV-PAID-CORRECTION", 10000, "2027-01-01");
+    d.pay(id, 1000, "Debit", "2027-01-02", "PAY-1").unwrap();
+    let corrected = d
+        .invoices
+        .iter()
+        .find(|invoice| invoice.id == id)
+        .unwrap()
+        .clone();
+    assert!(d
+        .correct_invoice(id, corrected, "2027-01-03", "Should be blocked")
+        .unwrap_err()
+        .contains("payments"));
+}

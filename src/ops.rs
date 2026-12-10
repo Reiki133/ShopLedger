@@ -18,6 +18,25 @@ pub struct Vendor {
     pub phone: String,
     pub address: String,
     pub category: String,
+    #[serde(default)]
+    pub payment_terms_id: Option<u64>,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct PaymentTerms {
+    pub id: u64,
+    pub name: String,
+    pub net_days: i64,
+    pub active: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct InvoiceEvent {
+    pub invoice: u64,
+    pub time: String,
+    pub action: String,
+    pub reason: String,
+    pub customer_name: String,
+    pub vehicle_name: String,
+    pub snapshot: Invoice,
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Package {
@@ -232,11 +251,15 @@ pub struct Operations {
     pub document_style: crate::branding::DocumentStyle,
     pub estimate_meta: Vec<crate::estimates::EstimateMeta>,
     pub estimate_events: Vec<crate::estimates::EstimateEvent>,
+    pub invoice_events: Vec<InvoiceEvent>,
     pub estimate_valid_days: i64,
     #[serde(skip)]
     pub allow_locked: bool,
     pub accounts: Vec<Account>,
     pub vendors: Vec<Vendor>,
+    pub payment_terms: Vec<PaymentTerms>,
+    pub default_customer_terms_id: Option<u64>,
+    pub default_vendor_terms_id: Option<u64>,
     pub packages: Vec<Package>,
     pub credits: Vec<Credit>,
     pub credit_allocations: Vec<Allocation>,
@@ -285,10 +308,15 @@ impl Default for Operations {
             document_style: Default::default(),
             estimate_meta: vec![],
             estimate_events: vec![],
+            invoice_events: vec![],
             estimate_valid_days: 30,
             allow_locked: false,
             accounts: standard_accounts(),
             vendors: vec![],
+            payment_terms: default_payment_terms(),
+            // Normalize maps the legacy numeric default into these selectors.
+            default_customer_terms_id: None,
+            default_vendor_terms_id: None,
             packages: vec![],
             credits: vec![],
             credit_allocations: vec![],
@@ -332,6 +360,24 @@ impl Default for Operations {
             invoice_start: 1001,
         }
     }
+}
+pub fn default_payment_terms() -> Vec<PaymentTerms> {
+    [
+        (1, "Due on receipt", 0),
+        (2, "Net 7", 7),
+        (3, "Net 15", 15),
+        (4, "Net 30", 30),
+        (5, "Net 45", 45),
+        (6, "Net 60", 60),
+    ]
+    .into_iter()
+    .map(|(id, name, net_days)| PaymentTerms {
+        id,
+        name: name.into(),
+        net_days,
+        active: true,
+    })
+    .collect()
 }
 pub fn standard_accounts() -> Vec<Account> {
     let mut a = vec![];
@@ -446,6 +492,22 @@ pub fn monthly_backup_due(last: &str, date: &str, scheduled_day: u32) -> Option<
 }
 impl Data {
     pub fn normalize(&mut self) {
+        for terms in default_payment_terms() {
+            if !self
+                .ops
+                .payment_terms
+                .iter()
+                .any(|t| t.id == terms.id || t.name == terms.name)
+            {
+                self.ops.payment_terms.push(terms);
+            }
+        }
+        if self.ops.default_customer_terms_id.is_none() {
+            self.ops.default_customer_terms_id = self.terms_id_for_days(self.ops.default_terms);
+        }
+        if self.ops.default_vendor_terms_id.is_none() {
+            self.ops.default_vendor_terms_id = self.terms_id_for_days(self.ops.default_terms);
+        }
         for a in standard_accounts() {
             if !self.ops.accounts.iter().any(|x| x.name == a.name) {
                 self.ops.accounts.push(a)
@@ -506,7 +568,88 @@ impl Data {
                 package.id = next;
             }
         }
+        let existing = self
+            .ops
+            .invoice_events
+            .iter()
+            .map(|event| event.invoice)
+            .collect::<BTreeSet<_>>();
+        let legacy = self
+            .invoices
+            .iter()
+            .filter(|invoice| !self.is_estimate(invoice) && !existing.contains(&invoice.id))
+            .cloned()
+            .collect::<Vec<_>>();
+        for invoice in legacy {
+            self.record_invoice_event(
+                &invoice,
+                "Existing document",
+                "Earlier revision details are unavailable.",
+            );
+        }
         self.next = next;
+    }
+    pub fn terms_id_for_days(&self, days: i64) -> Option<u64> {
+        self.ops
+            .payment_terms
+            .iter()
+            .find(|terms| terms.active && terms.net_days == days)
+            .map(|terms| terms.id)
+            .or_else(|| {
+                self.ops
+                    .payment_terms
+                    .iter()
+                    .find(|terms| terms.active)
+                    .map(|terms| terms.id)
+            })
+    }
+    pub fn payment_terms(&self, id: Option<u64>) -> Option<&PaymentTerms> {
+        id.and_then(|id| {
+            self.ops
+                .payment_terms
+                .iter()
+                .find(|terms| terms.id == id && terms.active)
+        })
+    }
+    pub fn customer_terms_days(&self, customer: u64) -> i64 {
+        let selected = self
+            .customers
+            .iter()
+            .find(|entry| entry.id == customer)
+            .and_then(|entry| entry.payment_terms_id)
+            .or(self.ops.default_customer_terms_id);
+        self.payment_terms(selected)
+            .map(|terms| terms.net_days)
+            .unwrap_or(self.ops.default_terms)
+    }
+    pub fn vendor_terms_days(&self, vendor: &str) -> i64 {
+        let selected = self
+            .ops
+            .vendors
+            .iter()
+            .find(|entry| entry.name == vendor)
+            .and_then(|entry| entry.payment_terms_id)
+            .or(self.ops.default_vendor_terms_id);
+        self.payment_terms(selected)
+            .map(|terms| terms.net_days)
+            .unwrap_or(self.ops.default_terms)
+    }
+    pub fn customer_due_date(&self, customer: u64, date: &str) -> String {
+        crate::estimates::plus_days(date, self.customer_terms_days(customer))
+    }
+    pub fn vendor_due_date(&self, vendor: &str, date: &str) -> String {
+        crate::estimates::plus_days(date, self.vendor_terms_days(vendor))
+    }
+    pub fn record_invoice_event(&mut self, invoice: &Invoice, action: &str, reason: &str) {
+        self.ops.invoice_events.push(InvoiceEvent {
+            invoice: invoice.id,
+            time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            action: action.into(),
+            reason: reason.into(),
+            customer_name: self.customer(invoice.customer),
+            vehicle_name: self.vehicle_name(invoice),
+            snapshot: invoice.clone(),
+        });
     }
     pub fn validate(&self) -> Result<(), String> {
         if self
@@ -757,6 +900,11 @@ impl Data {
             method,
             money(actual)
         ));
+        self.record_invoice_event(
+            &i,
+            "Payment received",
+            &format!("{} via {} · reference {}", money(amount), method, reference),
+        );
         Ok(())
     }
     pub fn credit_invoice(
@@ -824,6 +972,11 @@ impl Data {
             })
         }
         self.log(format!("Credit CR-{id} linked to {} · {reason}", i.number));
+        self.record_invoice_event(
+            &i,
+            "Credit issued",
+            &format!("CR-{id} · {} · {reason}", money(net + hst)),
+        );
         Ok(id)
     }
     pub fn take_deposit(
@@ -990,6 +1143,11 @@ impl Data {
             i.number,
             money(amount)
         ));
+        self.record_invoice_event(
+            &i,
+            &format!("{kind} applied"),
+            &format!("{kind} {source} · {}", money(amount)),
+        );
         Ok(())
     }
     pub fn refund_customer(
@@ -1108,8 +1266,98 @@ impl Data {
                 "Revision saved",
                 "Lines and customer-facing details saved; earlier versions remain in the timeline.",
             );
+        } else {
+            self.record_invoice_event(&i, "Draft revised", "Draft changes saved");
         }
         self.log(format!("Estimate {} revised", i.number));
+        Ok(())
+    }
+    pub fn correct_invoice(
+        &mut self,
+        id: u64,
+        mut revised: Invoice,
+        correction_date: &str,
+        reason: &str,
+    ) -> Result<(), String> {
+        if reason.trim().is_empty() {
+            return Err("Enter a correction reason for the document audit trail".into());
+        }
+        valid_date(correction_date)?;
+        let old = self
+            .invoices
+            .iter()
+            .find(|invoice| invoice.id == id)
+            .cloned()
+            .ok_or("Invoice not found")?;
+        if old.status != "Posted" || self.is_estimate(&old) || old.imported {
+            return Err("Only a native posted invoice can be reopened for correction".into());
+        }
+        if self.paid(id) != 0 || self.credit_applied(id) != 0 {
+            return Err("This invoice already has payments or credits. Use Credit / refund so its payment history stays intact".into());
+        }
+        if !date_valid(&revised.date)
+            || !date_valid(&revised.due)
+            || revised.due < revised.date
+            || revised.lines.is_empty()
+            || revised
+                .lines
+                .iter()
+                .any(|line| line.qty < 1 || line.price < 0 || line.description.trim().is_empty())
+            || revised.discount < 0
+            || revised.subtotal() < 0
+            || !self.customers.iter().any(|customer| {
+                customer.id == revised.customer && customer.vehicles.get(revised.vehicle).is_some()
+            })
+        {
+            return Err(
+                "Check the corrected customer, vehicle, dates, lines, prices, and discount".into(),
+            );
+        }
+        revised.id = old.id;
+        revised.number = old.number.clone();
+        revised.status = "Posted".into();
+        revised.imported = false;
+        if serde_json::to_value(&old).ok() == serde_json::to_value(&revised).ok() {
+            return Err("The corrected invoice has no changes".into());
+        }
+        let mut staged = self.clone();
+        staged.post(
+            correction_date,
+            &old.number,
+            &format!("Invoice correction reversal · {}", reason.trim()),
+            vec![
+                ("Accounts receivable".into(), -old.total()),
+                ("Service revenue".into(), old.subtotal()),
+                ("HST payable".into(), old.hst()),
+            ],
+        )?;
+        staged.post(
+            correction_date,
+            &old.number,
+            &format!("Corrected invoice · {}", reason.trim()),
+            vec![
+                ("Accounts receivable".into(), revised.total()),
+                ("Service revenue".into(), -revised.subtotal()),
+                ("HST payable".into(), -revised.hst()),
+            ],
+        )?;
+        *staged
+            .invoices
+            .iter_mut()
+            .find(|invoice| invoice.id == id)
+            .unwrap() = revised.clone();
+        staged
+            .ops
+            .snapshots
+            .retain(|snapshot| snapshot.invoice != id);
+        staged.snapshot_invoice(id);
+        staged.record_invoice_event(&revised, "Corrected", reason.trim());
+        staged.log(format!(
+            "Invoice {} corrected · {}",
+            revised.number,
+            reason.trim()
+        ));
+        *self = staged;
         Ok(())
     }
     pub fn book_purchase(
