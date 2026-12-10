@@ -601,7 +601,7 @@ fn render_document(
                     9.
                 };
                 let text_x = if classic && logo.is_none() {
-                    (612. - line.chars().count() as f32 * size * 0.602) / 2.
+                    (612. - line.chars().count() as f32 * size * 0.603) / 2.
                 } else {
                     x
                 };
@@ -701,10 +701,16 @@ fn render_document(
             let summary = total
                 || line.starts_with("Subtotal:")
                 || line.starts_with("Discount:")
-                || line.starts_with("HST (");
+                || line.starts_with("HST (")
+                || line.starts_with("Payments / deposits applied:")
+                || line.starts_with("Credits applied:")
+                || line.starts_with("Balance due:");
             let mut color = [0.12, 0.16, 0.15];
             let mut x = 48.;
             let mut size = body_size;
+            if summary && !modern {
+                x = (564. - line.chars().count() as f32 * size * 0.603).max(48.);
+            }
             if title {
                 size = if modern {
                     16.5
@@ -737,10 +743,10 @@ fn render_document(
                             accent.map(|c| 0.93 + c * 0.07)
                         },
                     });
-                    x = 312.;
                     size = body_size
                         .min(10.)
                         .min(248. / (line.chars().count().max(1) as f32 * 0.602));
+                    x = 312. + (248. - line.chars().count() as f32 * size * 0.603).max(0.);
                     color = if total { on_accent } else { text_accent };
                 } else if section {
                     ops.push(Draw::Rule {
@@ -755,7 +761,7 @@ fn render_document(
                 }
             } else if classic {
                 if title {
-                    x = (612. - line.chars().count() as f32 * size * 0.602) / 2.;
+                    x = (612. - line.chars().count() as f32 * size * 0.603) / 2.;
                 }
                 if table || section || total {
                     ops.push(Draw::Rule {
