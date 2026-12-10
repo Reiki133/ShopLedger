@@ -787,35 +787,14 @@ impl ShopApp {
             {
                 self.open_estimate_conversion(i);
             }
-            if let Some(source) = self.d.source_estimate(i.id) {
-                if ui.button("View source estimate").clicked() {
-                    self.view_invoice(source);
-                }
-            }
-            if primary(ui, "Print / preview").clicked() {
-                self.prepare_invoice_document(i.id)
-            }
-            if ui
-                .button(if self.d.is_estimate(i) {
-                    "Email estimate"
-                } else {
-                    "Email invoice"
-                })
-                .clicked()
-            {
-                self.prepare_invoice_document(i.id);
-                if self.error.is_empty() {
-                    self.dialog = "email".into()
-                }
-            }
             if ["Estimate", "Accepted", "Declined", "Expired", "Draft"].contains(&i.status.as_str())
-                && ui.button("Edit quote / draft").clicked()
+                && ui.button("Edit").clicked()
             {
                 self.load_edit_invoice(i)
             }
             if i.status == "Draft"
                 && !self.d.is_estimate(i)
-                && ui.button("Post draft as invoice").clicked()
+                && primary(ui, "Post invoice").clicked()
             {
                 let id = i.id;
                 let draft = i.clone();
@@ -830,142 +809,138 @@ impl ShopApp {
                     }
                 }
             }
-            if i.status == "Posted" && ui.button("Credit / refund").clicked() {
-                self.work.target = i.id;
-                self.work.party = i.customer;
-                self.work.net = format!(
-                    "{:.2}",
-                    (i.subtotal()
-                        - self
-                            .d
-                            .ops
-                            .credits
-                            .iter()
-                            .filter(|c| c.invoice == i.id)
-                            .map(|c| c.net)
-                            .sum::<i64>()) as f64
-                        / 100.
-                );
-                self.work.tax = format!(
-                    "{:.2}",
-                    (i.hst()
-                        - self
-                            .d
-                            .ops
-                            .credits
-                            .iter()
-                            .filter(|c| c.invoice == i.id)
-                            .map(|c| c.hst)
-                            .sum::<i64>()) as f64
-                        / 100.
-                );
-                self.work.action = "Credit invoice".into();
-                self.work.memo.clear();
-                self.work.date = today();
-                self.dialog = "money".into()
-            }
-            if i.status == "Posted" && ui.button("Correct invoice").clicked() {
+            if i.status == "Posted" && primary(ui, "Correct invoice").clicked() {
                 self.load_edit_invoice(i);
                 self.work.action = "correct_invoice".into();
                 self.work.date = today();
                 self.reason.clear();
                 self.work.save_draft = false;
             }
-            if ui.button("Statement").clicked() {
-                self.work.party = i.customer;
-                self.work.statement_vehicle = Some(i.vehicle);
-                self.dialog = "statement".into()
-            }
-        });
-        if i.status == "Posted" {
-            self.available_funds(ui, i);
-            let interest = self.d.interest_due(i.id);
-            if interest > 0 {
-                ui.colored_label(
-                    ORANGE,
-                    format!("Separate linked interest outstanding: {}", money(interest)),
-                );
-            }
-            CollapsingHeader::new("Interest policy for this invoice").show(ui, |ui| {
-                let current = self.d.ops.interest_rules.iter().find(|r| r.invoice == i.id);
-                ui.label(format!(
-                    "Current: {} · grace {} days",
-                    current.map(|r| r.mode.as_str()).unwrap_or("Default"),
-                    current
-                        .map(|r| r.grace)
-                        .unwrap_or(self.d.settings.grace as i64)
-                ));
-                ComboBox::from_id_salt("interest_rule")
-                    .selected_text(&self.work.rule_mode)
-                    .show_ui(ui, |ui| {
-                        for mode in ["Default", "Always", "Never"] {
-                            ui.selectable_value(&mut self.work.rule_mode, mode.into(), mode);
-                        }
-                    });
-                ui.add(
-                    DragValue::new(&mut self.work.grace)
-                        .range(0..=3650)
-                        .suffix(" grace days"),
-                );
-                if ui.button("Save invoice interest policy").clicked() {
-                    let rule = InterestRule {
-                        invoice: i.id,
-                        mode: self.work.rule_mode.clone(),
-                        grace: self.work.grace,
-                    };
-                    self.commit(|d| {
-                        if i.imported && rule.mode == "Always" {
-                            return Err("Imported QuickBooks history is permanently exempt".into());
-                        }
-                        d.ops.interest_rules.retain(|r| r.invoice != i.id);
-                        d.ops.interest_rules.push(rule);
-                        d.log(format!("Interest override updated for {}", i.number));
-                        Ok(())
-                    });
+            ui.menu_button("Actions  ▾", |ui| {
+                if ui.button("Print / preview").clicked() {
+                    self.prepare_invoice_document(i.id);
+                    ui.close_menu();
+                }
+                if ui
+                    .button(if self.d.is_estimate(i) {
+                        "Email estimate"
+                    } else {
+                        "Email invoice"
+                    })
+                    .clicked()
+                {
+                    self.prepare_invoice_document(i.id);
+                    if self.error.is_empty() {
+                        self.dialog = "email".into();
+                    }
+                    ui.close_menu();
+                }
+                if ui.button("Customer statement").clicked() {
+                    self.work.party = i.customer;
+                    self.work.statement_vehicle = Some(i.vehicle);
+                    self.dialog = "statement".into();
+                    ui.close_menu();
+                }
+                if let Some(source) = self.d.source_estimate(i.id) {
+                    if ui.button("View source estimate").clicked() {
+                        self.view_invoice(source);
+                        ui.close_menu();
+                    }
+                }
+                if i.status == "Posted" && ui.button("Credit / refund").clicked() {
+                    self.work.target = i.id;
+                    self.work.party = i.customer;
+                    self.work.net = format!(
+                        "{:.2}",
+                        (i.subtotal()
+                            - self
+                                .d
+                                .ops
+                                .credits
+                                .iter()
+                                .filter(|credit| credit.invoice == i.id)
+                                .map(|credit| credit.net)
+                                .sum::<i64>()) as f64
+                            / 100.
+                    );
+                    self.work.tax = format!(
+                        "{:.2}",
+                        (i.hst()
+                            - self
+                                .d
+                                .ops
+                                .credits
+                                .iter()
+                                .filter(|credit| credit.invoice == i.id)
+                                .map(|credit| credit.hst)
+                                .sum::<i64>()) as f64
+                            / 100.
+                    );
+                    self.work.action = "Credit invoice".into();
+                    self.work.memo.clear();
+                    self.work.date = today();
+                    self.dialog = "money".into();
+                    ui.close_menu();
                 }
             });
+        });
+    }
+    pub(super) fn invoice_interest_policy(&mut self, ui: &mut Ui, i: &Invoice) {
+        if i.status != "Posted" {
+            return;
         }
-        if !self.d.is_estimate(i) {
-            CollapsingHeader::new("Invoice audit & saved versions")
-                .default_open(true)
-                .show(ui, |ui| {
-                    let events = self
-                        .d
-                        .ops
-                        .invoice_events
-                        .iter()
-                        .filter(|event| event.invoice == i.id)
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    if events.is_empty() {
-                        muted(ui, "This invoice predates document history. Its current version is retained.");
-                    }
-                    for (index, event) in events.iter().enumerate().rev() {
-                        ui.push_id(index, |ui| {
-                            ui.label(RichText::new(format!("{} · {}", event.time, event.action)).strong());
-                            if !event.reason.is_empty() {
-                                muted(ui, &event.reason);
-                            }
-                            CollapsingHeader::new(format!(
-                                "Saved version · {} · {}",
-                                event.snapshot.number,
-                                money(event.snapshot.total())
-                            ))
-                            .show(ui, |ui| {
-                                ui.label(format!("{} · {}", event.customer_name, event.vehicle_name));
-                                ui.label(format!(
-                                    "Invoice date {} · due {} · status {}",
-                                    event.snapshot.date, event.snapshot.due, event.snapshot.status
-                                ));
-                                for line in &event.snapshot.lines {
-                                    report_row(ui, &line.description, line.net(), false);
-                                }
-                                report_row(ui, "Saved total", event.snapshot.total(), true);
-                            });
-                        });
+        let interest = self.d.interest_due(i.id);
+        if interest > 0 {
+            ui.colored_label(
+                ORANGE,
+                format!("Linked interest outstanding: {}", money(interest)),
+            );
+        }
+        CollapsingHeader::new("Interest policy").show(ui, |ui| {
+            let current = self
+                .d
+                .ops
+                .interest_rules
+                .iter()
+                .find(|rule| rule.invoice == i.id);
+            ui.label(format!(
+                "Current: {} · grace {} days",
+                current.map(|rule| rule.mode.as_str()).unwrap_or("Default"),
+                current
+                    .map(|rule| rule.grace)
+                    .unwrap_or(self.d.settings.grace as i64)
+            ));
+            ComboBox::from_id_salt("interest_rule")
+                .selected_text(&self.work.rule_mode)
+                .show_ui(ui, |ui| {
+                    for mode in ["Default", "Always", "Never"] {
+                        ui.selectable_value(&mut self.work.rule_mode, mode.into(), mode);
                     }
                 });
-        }
+            ui.add(
+                DragValue::new(&mut self.work.grace)
+                    .range(0..=3650)
+                    .suffix(" grace days"),
+            );
+            if ui.button("Save interest policy").clicked() {
+                let rule = InterestRule {
+                    invoice: i.id,
+                    mode: self.work.rule_mode.clone(),
+                    grace: self.work.grace,
+                };
+                self.commit(|d| {
+                    if i.imported && rule.mode == "Always" {
+                        return Err("Imported QuickBooks history is permanently exempt".into());
+                    }
+                    d.ops
+                        .interest_rules
+                        .retain(|existing| existing.invoice != i.id);
+                    d.ops.interest_rules.push(rule);
+                    d.log(format!("Interest override updated for {}", i.number));
+                    Ok(())
+                });
+            }
+        });
     }
     fn load_edit_invoice(&mut self, i: &Invoice) {
         self.work.action.clear();
@@ -995,7 +970,7 @@ impl ShopApp {
         self.sync_invoice_flow();
         self.dialog = "invoice".into()
     }
-    fn available_funds(&mut self, ui: &mut Ui, i: &Invoice) {
+    pub(super) fn available_funds(&mut self, ui: &mut Ui, i: &Invoice) {
         let deposits = self
             .d
             .ops
@@ -1929,6 +1904,7 @@ impl ShopApp {
                     }
                     if ui.button("Edit").clicked() {
                         self.work.vendor = v.clone();
+                        self.workspace_tab = 0;
                         self.dialog = "vendor".into()
                     }
                 });
@@ -1964,8 +1940,101 @@ impl ShopApp {
             ui.add_space(10.);
         }
     }
-    fn vendor_form(&mut self, ui: &mut Ui) {
-        self.popup_width(ui, 600.);
+    pub(super) fn vendor_form(&mut self, ui: &mut Ui) {
+        let existing = self.work.vendor.id != 0;
+        if existing {
+            let bills = self
+                .d
+                .expenses
+                .iter()
+                .filter(|expense| expense.vendor == self.work.vendor.name)
+                .count();
+            let balance = self
+                .d
+                .expenses
+                .iter()
+                .filter(|expense| expense.vendor == self.work.vendor.name)
+                .map(|expense| self.d.bill_balance(expense))
+                .sum::<i64>();
+            ui.label(RichText::new(&self.work.vendor.name).size(24.).strong());
+            ui.horizontal_wrapped(|ui| {
+                customer_metric(ui, "BILLS OWING", &money(balance));
+                customer_metric(ui, "BILLS", &bills.to_string());
+                let terms = self
+                    .d
+                    .payment_terms(
+                        self.work
+                            .vendor
+                            .payment_terms_id
+                            .or(self.d.ops.default_vendor_terms_id),
+                    )
+                    .map(|terms| terms.name.clone())
+                    .unwrap_or_else(|| "Company default".into());
+                customer_metric(ui, "PAYMENT TERMS", &terms);
+            });
+            ui.horizontal(|ui| {
+                for (index, label) in ["Overview", "Bills", "Activity"].iter().enumerate() {
+                    if ui
+                        .selectable_label(self.workspace_tab == index, *label)
+                        .clicked()
+                    {
+                        self.workspace_tab = index;
+                    }
+                }
+            });
+            ui.separator();
+            if self.workspace_tab == 1 {
+                let expenses = self
+                    .d
+                    .expenses
+                    .iter()
+                    .filter(|expense| expense.vendor == self.work.vendor.name)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if expenses.is_empty() {
+                    muted(ui, "No supplier bills recorded yet.");
+                }
+                for expense in expenses.iter().rev() {
+                    card().inner_margin(12).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .link(RichText::new(format!("EXP-{}", expense.id)).strong())
+                                .clicked()
+                            {
+                                self.work.target = expense.id;
+                                self.dialog = "purchase_detail".into();
+                            }
+                            ui.label(&expense.memo);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(RichText::new(money(expense.net + expense.hst)).strong());
+                            });
+                        });
+                        muted(ui, &format!("{} · due {}", expense.date, expense.due));
+                    });
+                    ui.add_space(7.);
+                }
+                return;
+            }
+            if self.workspace_tab == 2 {
+                let activity = self
+                    .d
+                    .audit
+                    .iter()
+                    .filter(|entry| entry.action.contains(&self.work.vendor.name))
+                    .rev()
+                    .collect::<Vec<_>>();
+                if activity.is_empty() {
+                    muted(ui, "Supplier changes and transactions will appear here.");
+                }
+                for entry in activity {
+                    ui.label(RichText::new(&entry.action).strong());
+                    muted(ui, &entry.time);
+                    ui.separator();
+                }
+                return;
+            }
+        }
+        ui.label(RichText::new("Contact and purchasing").size(17.).strong());
         field(ui, "Supplier name", &mut self.work.vendor.name);
         field(ui, "Email", &mut self.work.vendor.email);
         field(ui, "Phone", &mut self.work.vendor.phone);

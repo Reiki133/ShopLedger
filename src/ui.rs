@@ -48,6 +48,10 @@ pub struct ShopApp {
     nav: navigation_ui::Navigation,
     search_groups: navigation_ui::SearchGroups,
     popup_fullscreen: bool,
+    workspace_tab: usize,
+    customer_tab: usize,
+    settings_tab: usize,
+    pending_workspace_close: bool,
     brand_preview: branding_ui::PreviewState,
     global_query: String,
     page_queries: [String; 12],
@@ -219,6 +223,10 @@ impl ShopApp {
             nav: Default::default(),
             search_groups: Default::default(),
             popup_fullscreen: false,
+            workspace_tab: 0,
+            customer_tab: 0,
+            settings_tab: 0,
+            pending_workspace_close: false,
             brand_preview: Default::default(),
             global_query: String::new(),
             page_queries: Default::default(),
@@ -365,6 +373,7 @@ impl ShopApp {
         self.dialog = "invoice".into();
     }
     fn new_customer(&mut self) {
+        self.customer_tab = 0;
         self.customer = Customer::default();
         self.customer.vehicles.push(Vehicle::default());
         self.dialog = "customer".into();
@@ -499,6 +508,7 @@ impl ShopApp {
         }
     }
     fn view_invoice(&mut self, id: u64) {
+        self.workspace_tab = 0;
         self.work.account = if self.method == "Cash" {
             "Cash on hand".into()
         } else {
@@ -701,6 +711,7 @@ impl ShopApp {
                                         .find(|c| c.id == *id)
                                         .unwrap()
                                         .clone();
+                                    self.customer_tab = 0;
                                     self.dialog = "customer".into()
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -725,7 +736,7 @@ impl ShopApp {
         card().show(ui, |ui| {
             ui.spacing_mut().interact_size.y = 20.;
             ui.spacing_mut().item_spacing.y = 6.;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Recent invoices").size(18.).strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.link("View all invoices  →").clicked() {
@@ -1007,6 +1018,7 @@ impl ShopApp {
                             ui.vertical(|ui| {
                                 if ui.link(RichText::new(&c.name).size(18.).strong()).clicked() {
                                     self.customer = c.clone();
+                                    self.customer_tab = 0;
                                     self.dialog = "customer".into();
                                 }
                                 ui.label(RichText::new(&c.phone).color(MUTED));
@@ -1685,6 +1697,33 @@ impl ShopApp {
         ui.add_space(18.);
         card().show(ui,|ui|{ui.label(RichText::new("Operational workspace").size(18.).strong());ui.label("Available: customers, linked vehicles, invoice and estimate entry, packages, hidden hours, payments, bills, separate journals, Ontario HST working paper, KPI dashboard, price history, PDF invoices, audit log, local backups, and exports.");ui.add_space(8.);ui.label("Use Daily operations for credits, deposits, suppliers, renewals, assets, interest, imports, recovery and company files. Configure your printer and Gmail credentials before using those services. HST return snapshots support review and record keeping; filing is through CRA.");});
     }
+    fn settings_workspace(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            for (index, label) in ["Business & data", "Billing & operations"]
+                .iter()
+                .enumerate()
+            {
+                if ui
+                    .selectable_label(self.settings_tab == index, *label)
+                    .clicked()
+                {
+                    self.settings_tab = index;
+                }
+            }
+        });
+        ui.add_space(12.);
+        if self.settings_tab == 0 {
+            self.settings(ui);
+        } else {
+            self.header(
+                ui,
+                "Billing & operations",
+                "Document defaults, payment terms, tax, payroll and workflow settings.",
+                "",
+            );
+            self.operational_settings(ui);
+        }
+    }
     fn draft(&self) -> Result<Invoice, String> {
         let mut lines = vec![];
         for l in &self.lines {
@@ -2138,7 +2177,6 @@ impl ShopApp {
         }
     }
     fn detail(&mut self, ui: &mut Ui) {
-        self.popup_width(ui, 850.);
         let Some(i) = self
             .d
             .invoices
@@ -2151,38 +2189,56 @@ impl ShopApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new(&i.number).size(26.).strong());
             badge(ui, &self.d.status(&i));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("↓  Save PDF").clicked() {
-                    self.prepare_invoice_document(i.id);
-                }
-            });
         });
-        self.invoice_actions(ui, &i);
         ui.label(
             RichText::new(self.d.customer(i.customer))
-                .size(18.)
+                .size(16.)
                 .strong(),
         );
-        ui.label(self.d.vehicle_name(&i));
+        self.invoice_actions(ui, &i);
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            for (index, label) in ["Details", "Payments", "Activity"].iter().enumerate() {
+                if ui
+                    .selectable_label(self.workspace_tab == index, *label)
+                    .clicked()
+                {
+                    self.workspace_tab = index;
+                }
+            }
+        });
+        ui.separator();
+        match self.workspace_tab {
+            1 => self.invoice_payments_tab(ui, &i),
+            2 => self.invoice_activity_tab(ui, &i),
+            _ => self.invoice_detail_tab(ui, &i),
+        }
+    }
+    fn invoice_detail_tab(&mut self, ui: &mut Ui, i: &Invoice) {
+        ui.label(self.d.vehicle_name(i));
         muted(
             ui,
             &format!("{} km  ·  Issued {}  ·  Due {}", i.mileage, i.date, i.due),
         );
         ui.add_space(14.);
-        for l in &i.lines {
-            report_row(
-                ui,
-                &format!("{} × {}", l.qty, l.description),
-                l.net(),
-                false,
-            );
-        }
-        ui.separator();
+        card().show(ui, |ui| {
+            ui.label(RichText::new("Line items").strong());
+            ui.separator();
+            for line in &i.lines {
+                report_row(
+                    ui,
+                    &format!("{} × {}", line.qty, line.description),
+                    line.net(),
+                    false,
+                );
+            }
+        });
+        ui.add_space(10.);
         report_row(ui, "Subtotal", i.subtotal(), false);
         report_row(ui, "HST", i.hst(), false);
         report_row(
             ui,
-            if self.d.is_estimate(&i) {
+            if self.d.is_estimate(i) {
                 "Estimated total"
             } else {
                 "Total"
@@ -2190,33 +2246,46 @@ impl ShopApp {
             i.total(),
             true,
         );
-        if self.d.is_estimate(&i) {
+        if self.d.is_estimate(i) {
             muted(
                 ui,
                 "Estimate only — no receivable or payment is posted until it becomes an invoice.",
             );
         } else {
             report_row(ui, "Paid", self.d.paid(i.id), false);
-            report_row(ui, "Balance due", self.d.balance(&i), true);
+            report_row(ui, "Balance due", self.d.balance(i), true);
         }
         if !i.note.is_empty() {
+            ui.add_space(10.);
+            ui.label(RichText::new("Notes").strong());
             ui.label(&i.note);
         }
-        ui.add_space(15.);
-        self.estimate_detail(ui, &i);
-        if self.d.balance(&i) > 0 {
+        self.estimate_detail(ui, i);
+    }
+    fn invoice_payments_tab(&mut self, ui: &mut Ui, i: &Invoice) {
+        if self.d.is_estimate(i) {
+            muted(
+                ui,
+                "Payments become available after this estimate is converted to an invoice.",
+            );
+            return;
+        }
+        report_row(ui, "Invoice total", i.total(), false);
+        report_row(ui, "Balance due", self.d.balance(i), true);
+        if self.d.balance(i) > 0 {
             card().fill(BG).show(ui, |ui| {
                 ui.label(RichText::new("Record a payment").size(17.).strong());
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Amount $");
                     ui.add(TextEdit::singleline(&mut self.payment).desired_width(100.));
                     ComboBox::from_id_salt("payment_method")
                         .selected_text(&self.method)
                         .show_ui(ui, |ui| {
-                            for m in ["Cash", "Cheque", "Credit card", "Debit", "E-transfer"] {
-                                ui.selectable_value(&mut self.method, m.into(), m);
+                            for method in ["Cash", "Cheque", "Credit card", "Debit", "E-transfer"] {
+                                ui.selectable_value(&mut self.method, method.into(), method);
                             }
                         });
+                    ui.label("Date");
                     ui.add(TextEdit::singleline(&mut self.payment_date).desired_width(110.));
                 });
                 self.payment_account(ui);
@@ -2229,7 +2298,7 @@ impl ShopApp {
                         self.error = "Confirm the closed-period payment first".into();
                     } else {
                         match cents(&self.payment) {
-                            Ok(n) => {
+                            Ok(amount) => {
                                 let method = self.method.clone();
                                 let date = self.payment_date.clone();
                                 let reference = self.reference.clone();
@@ -2243,85 +2312,193 @@ impl ShopApp {
                                     if unlock {
                                         d.log("Closed-period payment confirmed")
                                     }
-                                    d.receive(i.id, n, &method, &bank, &date, &reference)
+                                    d.receive(i.id, amount, &method, &bank, &date, &reference)
                                 });
-                                self.payment = format!("{:.2}", self.d.balance(&i) as f64 / 100.)
+                                self.payment = format!("{:.2}", self.d.balance(i) as f64 / 100.);
                             }
-                            Err(e) => self.error = e,
+                            Err(error) => self.error = error,
                         }
                     }
                 }
             });
         }
+        self.available_funds(ui, i);
+        ui.add_space(12.);
+        ui.label(RichText::new("Payment history").strong());
         let payments = self
             .d
             .payments
             .iter()
-            .filter(|p| p.invoice == i.id)
+            .filter(|payment| payment.invoice == i.id)
             .collect::<Vec<_>>();
-        if !payments.is_empty() {
-            ui.add_space(12.);
-            ui.label(RichText::new("Payment history").strong());
-            for p in payments {
-                ui.horizontal(|ui| {
-                    muted(ui, &p.date);
-                    ui.label(&p.method);
-                    ui.label(money(p.amount));
-                    ui.label(&p.reference);
-                });
-            }
+        if payments.is_empty() {
+            muted(ui, "No payments recorded yet.");
         }
+        for payment in payments {
+            card().inner_margin(10).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(money(payment.amount)).strong());
+                    ui.label(&payment.method);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        muted(ui, &payment.date)
+                    });
+                });
+                if !payment.reference.is_empty() {
+                    muted(ui, &payment.reference);
+                }
+            });
+        }
+    }
+    fn invoice_activity_tab(&mut self, ui: &mut Ui, i: &Invoice) {
+        let events = self
+            .d
+            .ops
+            .invoice_events
+            .iter()
+            .filter(|event| event.invoice == i.id)
+            .cloned()
+            .collect::<Vec<_>>();
+        if events.is_empty() {
+            muted(
+                ui,
+                "This document predates detailed history. Its current version is retained.",
+            );
+        }
+        for event in events.iter().rev() {
+            card().inner_margin(12).show(ui, |ui| {
+                ui.label(RichText::new(&event.action).strong());
+                muted(ui, &event.time);
+                if !event.reason.is_empty() {
+                    ui.label(&event.reason);
+                }
+                CollapsingHeader::new(format!("Saved version · {}", money(event.snapshot.total())))
+                    .show(ui, |ui| {
+                        ui.label(format!("{} · {}", event.customer_name, event.vehicle_name));
+                        ui.label(format!(
+                            "Invoice date {} · due {}",
+                            event.snapshot.date, event.snapshot.due
+                        ));
+                        for line in &event.snapshot.lines {
+                            report_row(ui, &line.description, line.net(), false);
+                        }
+                    });
+            });
+            ui.add_space(8.);
+        }
+        self.invoice_interest_policy(ui, i);
         if i.status != "Voided" {
-            ui.add_space(14.);
-            CollapsingHeader::new("Void this document").show(ui,|ui|{ui.label("Posted invoices are reversed. Documents with payments cannot be voided in this version.");field(ui,"Reason (required)",&mut self.reason);if ui.button("Void with reversing entry").clicked(){let reason=self.reason.clone();self.commit(|d|d.void(i.id,&reason));}});
+            ui.add_space(10.);
+            CollapsingHeader::new("Void document").show(ui, |ui| {
+                ui.label("Posted invoices are reversed. Documents with payments cannot be voided.");
+                field(ui, "Reason (required)", &mut self.reason);
+                if ui.button("Void with reversing entry").clicked() {
+                    let reason = self.reason.clone();
+                    self.commit(|d| d.void(i.id, &reason));
+                }
+            });
         }
     }
     fn customer_editor(&mut self, ui: &mut Ui) {
-        self.popup_width(ui, 670.);
-        if self.customer.id != 0 && self.work.return_to != "invoice" {
-            let id = self.customer.id;
+        let existing = self.customer.id != 0 && self.work.return_to != "invoice";
+        if existing {
+            let documents = self
+                .d
+                .invoices
+                .iter()
+                .filter(|invoice| invoice.customer == self.customer.id)
+                .count();
+            let open_balance = self
+                .d
+                .invoices
+                .iter()
+                .filter(|invoice| invoice.customer == self.customer.id)
+                .map(|invoice| self.d.balance(invoice))
+                .sum::<i64>();
+            ui.label(RichText::new(&self.customer.name).size(24.).strong());
+            ui.horizontal_wrapped(|ui| {
+                customer_metric(ui, "OPEN BALANCE", &money(open_balance));
+                customer_metric(ui, "DOCUMENTS", &documents.to_string());
+                customer_metric(ui, "VEHICLES", &self.customer.vehicles.len().to_string());
+                let terms = self
+                    .d
+                    .payment_terms(
+                        self.customer
+                            .payment_terms_id
+                            .or(self.d.ops.default_customer_terms_id),
+                    )
+                    .map(|terms| terms.name.clone())
+                    .unwrap_or_else(|| "Company default".into());
+                customer_metric(ui, "PAYMENT TERMS", &terms);
+            });
             ui.horizontal(|ui| {
-                if ui.button("Invoices & history").clicked() {
-                    self.show_customer_documents(id, false)
-                }
-                if ui.button("Estimates").clicked() {
-                    self.show_customer_documents(id, true)
+                for (index, label) in ["Overview", "Vehicles", "Documents", "Activity"]
+                    .iter()
+                    .enumerate()
+                {
+                    if ui
+                        .selectable_label(self.customer_tab == index, *label)
+                        .clicked()
+                    {
+                        self.customer_tab = index;
+                    }
                 }
             });
+            ui.separator();
+            match self.customer_tab {
+                1 => self.customer_vehicle_fields(ui),
+                2 => self.customer_documents_tab(ui),
+                3 => self.customer_activity_tab(ui),
+                _ => self.customer_overview_fields(ui),
+            }
+            if self.customer_tab <= 1 {
+                self.save_customer_button(ui);
+            }
+            return;
         }
-        field(ui, "Customer name *", &mut self.customer.name);
-        field(ui, "Email", &mut self.customer.email);
-        field(ui, "Phone", &mut self.customer.phone);
-        field(ui, "Billing address", &mut self.customer.address);
-        let terms = self
-            .d
-            .ops
-            .payment_terms
-            .iter()
-            .filter(|terms| terms.active)
-            .cloned()
-            .collect::<Vec<_>>();
-        ComboBox::from_label("Payment terms")
-            .selected_text(
-                self.d
-                    .payment_terms(self.customer.payment_terms_id)
-                    .map(|terms| terms.name.clone())
-                    .unwrap_or_else(|| "Use customer default".into()),
-            )
-            .show_ui(ui, |ui| {
-                ui.selectable_value(
-                    &mut self.customer.payment_terms_id,
-                    None,
-                    "Use customer default",
-                );
-                for terms in &terms {
+        self.customer_overview_fields(ui);
+        self.customer_vehicle_fields(ui);
+        self.save_customer_button(ui);
+    }
+    fn customer_overview_fields(&mut self, ui: &mut Ui) {
+        ui.scope(|ui| {
+            ui.set_max_width(620.);
+            ui.label(RichText::new("Contact and invoicing").size(17.).strong());
+            field(ui, "Customer name *", &mut self.customer.name);
+            field(ui, "Email", &mut self.customer.email);
+            field(ui, "Phone", &mut self.customer.phone);
+            field(ui, "Billing address", &mut self.customer.address);
+            let terms = self
+                .d
+                .ops
+                .payment_terms
+                .iter()
+                .filter(|terms| terms.active)
+                .cloned()
+                .collect::<Vec<_>>();
+            ComboBox::from_label("Payment terms")
+                .selected_text(
+                    self.d
+                        .payment_terms(self.customer.payment_terms_id)
+                        .map(|terms| terms.name.clone())
+                        .unwrap_or_else(|| "Use customer default".into()),
+                )
+                .show_ui(ui, |ui| {
                     ui.selectable_value(
                         &mut self.customer.payment_terms_id,
-                        Some(terms.id),
-                        format!("{} · {} days", terms.name, terms.net_days),
+                        None,
+                        "Use customer default",
                     );
-                }
-            });
+                    for terms in &terms {
+                        ui.selectable_value(
+                            &mut self.customer.payment_terms_id,
+                            Some(terms.id),
+                            format!("{} · {} days", terms.name, terms.net_days),
+                        );
+                    }
+                });
+        });
+    }
+    fn customer_vehicle_fields(&mut self, ui: &mut Ui) {
         ui.separator();
         ui.label(RichText::new("Linked vehicles").size(18.).strong());
         for (k, v) in self.customer.vehicles.iter_mut().enumerate() {
@@ -2341,6 +2518,9 @@ impl ShopApp {
         if ui.button("+ Add vehicle").clicked() {
             self.customer.vehicles.push(Vehicle::default())
         }
+    }
+    fn save_customer_button(&mut self, ui: &mut Ui) {
+        ui.add_space(12.);
         if primary(ui, "Save customer").clicked() {
             if self.customer.name.trim().is_empty()
                 || self
@@ -2374,6 +2554,88 @@ impl ShopApp {
                     }
                 }
             }
+        }
+    }
+    fn customer_documents_tab(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            if primary(ui, "+ New invoice").clicked() {
+                self.start_customer_document(self.customer.id, false);
+            }
+            if ui.button("New estimate").clicked() {
+                self.start_customer_document(self.customer.id, true);
+            }
+            if ui.button("Statement").clicked() {
+                self.work.party = self.customer.id;
+                self.work.statement_vehicle = None;
+                self.dialog = "statement".into();
+            }
+        });
+        let documents = self
+            .d
+            .invoices
+            .iter()
+            .filter(|invoice| invoice.customer == self.customer.id)
+            .cloned()
+            .collect::<Vec<_>>();
+        if documents.is_empty() {
+            muted(ui, "No invoices or estimates for this customer yet.");
+        }
+        for document in documents.iter().rev() {
+            card().inner_margin(12).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.link(RichText::new(&document.number).strong()).clicked() {
+                        self.view_invoice(document.id);
+                    }
+                    badge(ui, &self.d.status(document));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(money(document.total())).strong())
+                    });
+                });
+                muted(
+                    ui,
+                    &format!(
+                        "{} · {} · {}",
+                        document.date,
+                        self.d.vehicle_name(document),
+                        document
+                            .lines
+                            .iter()
+                            .map(|line| line.description.clone())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                );
+            });
+            ui.add_space(7.);
+        }
+    }
+    fn customer_activity_tab(&mut self, ui: &mut Ui) {
+        let events = self
+            .d
+            .ops
+            .invoice_events
+            .iter()
+            .filter(|event| event.snapshot.customer == self.customer.id)
+            .cloned()
+            .collect::<Vec<_>>();
+        if events.is_empty() {
+            muted(
+                ui,
+                "Customer activity will appear here as documents are created and paid.",
+            );
+        }
+        for event in events.iter().rev() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&event.action).strong());
+                ui.label(&event.snapshot.number);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    muted(ui, &event.time)
+                });
+            });
+            if !event.reason.is_empty() {
+                muted(ui, &event.reason);
+            }
+            ui.separator();
         }
     }
     fn history(&mut self, ui: &mut Ui) {
@@ -2512,6 +2774,9 @@ impl ShopApp {
         if self.workflow_modal(ctx) {
             return;
         }
+        if self.is_record_workspace() {
+            return;
+        }
         if self.extended_modal(ctx) {
             return;
         }
@@ -2558,9 +2823,6 @@ impl ShopApp {
 }
 impl eframe::App for ShopApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        if !self.dialog.is_empty() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F11)) {
-            self.popup_fullscreen = !self.popup_fullscreen;
-        }
         self.poll_jobs(ctx);
         self.periodic_work(ctx);
         self.frames += 1;
@@ -2635,32 +2897,37 @@ impl eframe::App for ShopApp {
                         .color(Color32::from_rgb(154, 179, 162)),
                 );
                 ui.add_space(31.);
-                ui.label(
-                    RichText::new("WORKSPACE")
-                        .size(10.)
-                        .color(Color32::from_rgb(137, 160, 145)),
-                );
-                ui.add_space(7.);
-                for (k, (icon, name)) in [
-                    ("▦", "Overview"),
-                    ("▤", "Invoices & estimates"),
-                    ("♧", "Customers & vehicles"),
-                    ("◇", "Items & packages"),
-                    ("↘", "Purchases & expenses"),
-                    ("▥", "Banking"),
-                    ("▧", "Reports & HST"),
-                    ("≡", "Journals & ledger"),
-                    ("+", "Daily operations"),
-                ]
-                .iter()
-                .enumerate()
-                {
-                    if nav(ui, icon, name, self.page == if k == 8 { 9 } else { k }) {
-                        self.navigate_page(if k == 8 { 9 } else { k });
+                nav_group_label(ui, "WORK");
+                for (page, icon, name) in [(0, "▦", "Overview"), (9, "+", "Daily operations")] {
+                    if nav(ui, icon, name, self.page == page) {
+                        self.navigate_page(page);
                     }
                 }
-                ui.add_space(15.);
-                ui.separator();
+                nav_group_label(ui, "SALES");
+                for (page, icon, name) in [
+                    (1, "▤", "Invoices & estimates"),
+                    (2, "♧", "Customers & vehicles"),
+                    (3, "◇", "Items & packages"),
+                ] {
+                    if nav(ui, icon, name, self.page == page) {
+                        self.navigate_page(page);
+                    }
+                }
+                nav_group_label(ui, "PURCHASES");
+                if nav(ui, "↘", "Purchases & expenses", self.page == 4) {
+                    self.navigate_page(4);
+                }
+                nav_group_label(ui, "ACCOUNTING");
+                for (page, icon, name) in [
+                    (5, "▥", "Banking"),
+                    (6, "▧", "Reports & HST"),
+                    (7, "≡", "Journals & ledger"),
+                ] {
+                    if nav(ui, icon, name, self.page == page) {
+                        self.navigate_page(page);
+                    }
+                }
+                nav_group_label(ui, "MANAGE");
                 if nav(ui, "⚙", "Settings & data", self.page == 8) {
                     self.navigate_page(8);
                 }
@@ -2754,10 +3021,36 @@ impl eframe::App for ShopApp {
                         if self.d.demo && wide {
                             badge(ui, "Sample business");
                         }
+                        ui.menu_button(RichText::new("+  New").color(GREEN).strong(), |ui| {
+                            if ui.button("Invoice").clicked() {
+                                self.new_invoice();
+                                ui.close_menu();
+                            }
+                            if ui.button("Estimate").clicked() {
+                                self.new_invoice();
+                                self.estimate = true;
+                                ui.close_menu();
+                            }
+                            if ui.button("Purchase").clicked() {
+                                self.new_expense();
+                                ui.close_menu();
+                            }
+                            if ui.button("Customer").clicked() {
+                                self.new_customer();
+                                ui.close_menu();
+                            }
+                            if ui.button("Supplier").clicked() {
+                                self.work.vendor = Vendor::default();
+                                self.workspace_tab = 0;
+                                self.dialog = "vendor".into();
+                                ui.close_menu();
+                            }
+                        });
                     });
                 });
             });
         self.navigation_bar(ctx);
+        self.record_workspace(ctx);
         TopBottomPanel::bottom("status")
             .exact_height(31.)
             .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(28, 5)))
@@ -2820,8 +3113,7 @@ impl eframe::App for ShopApp {
                             7 => self.journals(ui),
                             9 => self.operations(ui),
                             _ => {
-                                self.settings(ui);
-                                self.operational_settings(ui);
+                                self.settings_workspace(ui);
                             }
                         }
                     });
@@ -2912,6 +3204,18 @@ fn metric(ui: &mut Ui, label: &str, value: &str, sub: &str, icon: &str, color: C
         ui.label(RichText::new(sub).size(11.).color(MUTED));
     });
 }
+fn customer_metric(ui: &mut Ui, label: &str, value: &str) {
+    Frame::new()
+        .fill(BG)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(7.)
+        .inner_margin(10)
+        .show(ui, |ui| {
+            ui.set_min_width(115.);
+            ui.label(RichText::new(label).size(10.).color(MUTED).strong());
+            ui.label(RichText::new(value).size(15.).strong());
+        });
+}
 fn legend(ui: &mut Ui, c: Color32, t: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(8., 8.), Sense::hover());
     ui.painter().rect_filled(r, 2., c);
@@ -2982,6 +3286,16 @@ fn nav(ui: &mut Ui, icon: &str, text: &str, active: bool) -> bool {
         c,
     );
     response.clicked()
+}
+fn nav_group_label(ui: &mut Ui, label: &str) {
+    ui.add_space(9.);
+    ui.label(
+        RichText::new(label)
+            .size(9.)
+            .strong()
+            .color(Color32::from_rgb(137, 160, 145)),
+    );
+    ui.add_space(2.);
 }
 fn short_date(s: &str) -> String {
     NaiveDate::parse_from_str(s, "%Y-%m-%d")
