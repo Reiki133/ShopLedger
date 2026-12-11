@@ -671,9 +671,17 @@ impl Data {
         if new_name.is_empty() || self.ops.accounts.iter().any(|account| account.name == new_name && account.name != old_name) {
             return Err("Choose a unique, non-empty account name".into());
         }
-        if !self.ops.accounts.iter().any(|account| account.name == old_name) {
-            return Err("Account no longer exists".into());
+        let account = self
+            .ops
+            .accounts
+            .iter_mut()
+            .find(|account| account.name == old_name)
+            .ok_or("Account no longer exists")?;
+        if old_name == new_name {
+            return Ok(());
         }
+        account.reporting_class = account.reporting_class().into();
+        account.name = new_name.into();
 
         for entry in &mut self.journal {
             for (account, _) in &mut entry.splits {

@@ -1506,7 +1506,6 @@ impl ShopApp {
                                 badge(ui, "Paid");
                             }
                         });
-                        }
                         ui.end_row();
                     }
                 });
@@ -1694,7 +1693,7 @@ impl ShopApp {
                                 ui.add_space(8.);
                                 let mut vendors: std::collections::BTreeMap<String, i64> =
                                     std::collections::BTreeMap::new();
-                                for expense in &self.d.ops.expenses {
+                                for expense in &self.d.expenses {
                                     if expense.voided
                                         || expense.date < self.from
                                         || expense.date > self.to
@@ -1723,7 +1722,7 @@ impl ShopApp {
                                             money(supplier_total)
                                         ))
                                         .show(ui, |ui| {
-                                            for expense in self.d.ops.expenses.iter()
+                                            for expense in self.d.expenses.iter()
                                                 .filter(|expense| {
                                                     !expense.voided
                                                         && expense.vendor == supplier
@@ -2324,6 +2323,7 @@ impl ShopApp {
                             .clicked()
                         {
                             let line = EditLine {
+                                billed_hours_override: item.category == "Labour" && item.hours > 0,
                                 desc: item.name,
                                 category: item.category,
                                 qty: 1,
@@ -2331,7 +2331,6 @@ impl ShopApp {
                                 taxable: item.taxable,
                                 hours: format!("{:.2}", item.hours as f64 / 100.),
                                 employee: String::new(),
-                                billed_hours_override: item.category == "Labour" && item.hours > 0,
                             };
                             if self.lines.len() == 1 && self.lines[0].desc.is_empty() {
                                 self.lines[0] = line
@@ -3086,7 +3085,7 @@ impl ShopApp {
         {
             activity.push((
                 credit.date.clone(),
-                format!("Credit note CR-{} · {}", money(credit.net + credit.hst)),
+                format!("Credit note CR-{} · {}", credit.id, money(credit.net + credit.hst)),
                 credit.reason.clone(),
                 Some(credit.invoice),
             ));

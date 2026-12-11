@@ -959,11 +959,6 @@ fn invoice_lines_post_to_the_configured_revenue_accounts() {
     let mut d = books();
     sell(&mut d, "INV-SEED", 10000, "2027-01-01");
     d.rename_account("Parts revenue", "Components revenue").unwrap();
-    d.ops.accounts
-        .iter_mut()
-        .find(|account| account.name == "Parts revenue")
-        .unwrap()
-        .name = "Components revenue".into();
     let mut invoice = d.invoices[0].clone();
     invoice.id = 0;
     invoice.number = "INV-MIXED-REVENUE".into();

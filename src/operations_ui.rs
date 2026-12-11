@@ -123,7 +123,7 @@ pub(super) struct WorkState {
     pub tax_amendment_reason: String,
     pub grace: i64,
     pub rule_mode: String,
-    policy_loaded: bool,
+    pub(super) policy_loaded: bool,
     policy_enabled: bool,
     policy_auto: bool,
     policy_approved: bool,
@@ -4127,7 +4127,7 @@ impl ShopApp {
             ui.label(RichText::new("Accounts").size(19.).strong());
             let account_filter = self.search.clone();
             for (index, mut account) in self.d.ops.accounts.clone().into_iter().enumerate()
-                .filter(|(_, account)| text_matches(&account_filter, &account.name))
+                .filter(|(_, account)| crate::estimates::text_matches(&account_filter, &account.name))
             {
                 ui.horizontal_wrapped(|ui| {
                     ui.add(TextEdit::singleline(&mut account.name).desired_width(170.));
@@ -4186,10 +4186,13 @@ impl ShopApp {
                             Ok(account)
                         };
                         match result {
-                            Ok(updated) => {
+                            Ok(mut updated) => {
                                 let new_name = updated.name.clone();
                                 self.commit(|data| {
                                     data.rename_account(&old_name, &new_name)?;
+                                    if updated.reporting_class.is_empty() && updated.kind == data.ops.accounts[index].kind {
+                                        updated.reporting_class = data.ops.accounts[index].reporting_class.clone();
+                                    }
                                     data.ops.accounts[index] = updated;
                                     data.log("Chart of accounts updated");
                                     Ok(())
@@ -4593,6 +4596,7 @@ mod tests {
     fn emailing_backup_reports_when_database_is_unavailable() {
         let ctx = Context::default();
         let mut app = ShopApp::from_context(&ctx, None);
+        app.store = None;
 
         app.email_backup(None);
 
