@@ -19,6 +19,11 @@ pub(super) struct WorkflowState {
     pub conversion_due: String,
     pub conversion_mileage: String,
     pub item_query: String,
+    pub invoice_sort: usize,
+    pub invoice_compact: bool,
+    pub customer_sort: usize,
+    pub customer_compact: bool,
+    pub customer_filter_mode: usize,
 }
 impl ShopApp {
     pub(super) fn reset_invoice_flow(&mut self) {
@@ -184,7 +189,14 @@ impl ShopApp {
                                 if ui
                                     .selectable_label(
                                         response.has_focus() && k == self.flow.customer_cursor,
-                                        format!("{}   {}", c.name, c.phone),
+                                        format!(
+                                            "{} · {} · {} vehicle{} · owing {}",
+                                            c.name,
+                                            c.phone,
+                                            c.vehicles.len(),
+                                            if c.vehicles.len() == 1 { "" } else { "s" },
+                                            money(self.d.customer_due(c.id))
+                                        ),
                                     )
                                     .clicked()
                                 {
@@ -308,7 +320,18 @@ impl ShopApp {
                                 if ui
                                     .selectable_label(
                                         response.has_focus() && k == self.flow.vehicle_cursor,
-                                        format!("{}   {}", v.name, v.plate),
+                                        format!(
+                                            "{} · plate {} · {} km · VIN {}",
+                                            v.name,
+                                            if v.plate.is_empty() { "not entered" } else { &v.plate },
+                                            if v.mileage.is_empty() { "not entered" } else { &v.mileage },
+                                            if v.vin.is_empty() {
+                                                "not entered".to_string()
+                                            } else {
+                                                v.vin.chars().rev().take(6).collect::<Vec<_>>()
+                                                    .into_iter().rev().collect::<String>()
+                                            }
+                                        ),
                                     )
                                     .clicked()
                                 {
@@ -510,18 +533,75 @@ impl ShopApp {
         self.error.clear();
         self.dialog = "convert_estimate".into();
     }
-    pub(super) fn workflow_modal(&mut self, ctx: &Context) -> bool {
+    pub(super) fn estimate_workflow_page(&mut self, ui: &mut Ui) {
         let mode = self.dialog.clone();
-        if !["convert_estimate", "renew_estimate"].contains(&mode.as_str()) {
-            return false;
+        let Some(estimate) = self.d.invoices.iter().find(|invoice| invoice.id == self.selected).cloned() else {
+            ui.colored_label(ORANGE, "The selected estimate could not be found.");
+            return;
+        };
+        ui.set_max_width(700.);
+        ui.label(RichText::new(format!(
+            "{} · {}",
+            estimate.number,
+            self.d.customer(estimate.customer)
+        )).size(21.).strong());
+        ui.label(self.d.vehicle_name(&estimate));
+        if mode == "renew_estimate" {
+            field(ui, "New valid-through date (YYYY-MM-DD)", &mut self.flow.renew_until);
+            if primary(ui, "Renew estimate").clicked() {
+                let date = self.flow.renew_until.clone();
+                self.commit(|data| data.renew_estimate(estimate.id, &date));
+                if self.error.is_empty() {
+                    self.dialog = "detail".into();
+                }
+            }
+        } else {
+            field(ui, "Invoice date", &mut self.flow.conversion_date);
+            field(ui, "Payment due date", &mut self.flow.conversion_due);
+            field(ui, "Odometer reading (optional)", &mut self.flow.conversion_mileage);
+            let mut preview = estimate.clone();
+            preview.rate = self.d.tax_rate(&self.flow.conversion_date);
+            preview.tax_override = None;
+            report_row(ui, "Estimate total", estimate.total(), false);
+            report_row(ui, "Invoice total", preview.total(), true);
+            if estimate.rate != preview.rate {
+                ui.colored_label(
+                    ORANGE,
+                    format!(
+                        "The tax rate on this invoice date is {:.2}%; quoted pre-tax prices are retained.",
+                        preview.rate as f64 / 100.
+                    ),
+                );
+            }
+            muted(ui, "All lines carry over. The estimate stays in the customer's history, with a link to this new invoice.");
+            if self.protect(&self.flow.conversion_date) {
+                ui.checkbox(&mut self.unlock, "Confirm invoice posting in the closed period (audited)");
+            }
+            if primary(ui, "Create linked invoice").clicked() {
+                let date = self.flow.conversion_date.clone();
+                let due = self.flow.conversion_due.clone();
+                let mileage = self.flow.conversion_mileage.clone();
+                let mut created = None;
+                self.commit(|data| {
+                    created = Some(data.convert_estimate(estimate.id, &date, &due, &mileage)?);
+                    Ok(())
+                });
+                if self.error.is_empty() {
+                    if let Some(id) = created {
+                        self.flow.list_mode = 0;
+                        self.filter = "All invoices".into();
+                        self.view_invoice(id);
+                        self.notice = "Invoice created. The original estimate and its history are preserved.".into();
+                    }
+                }
+            }
         }
-        let mut open = true;
-        self.popup_window(ctx,if mode=="convert_estimate"{"Create invoice from estimate"}else{"Renew estimate"},"estimate_workflow").open(&mut open).show(ctx,|ui|{self.popup_controls(ui);ScrollArea::both().id_salt(("estimate_popup_scroll",self.popup_fullscreen)).max_height(ctx.screen_rect().height()-130.).show(ui,|ui|{self.popup_width(ui,640.);let Some(q)=self.d.invoices.iter().find(|i|i.id==self.selected).cloned()else{return};ui.label(RichText::new(format!("{} · {}",q.number,self.d.customer(q.customer))).size(21.).strong());ui.label(self.d.vehicle_name(&q));if mode=="renew_estimate"{field(ui,"New valid-through date (YYYY-MM-DD)",&mut self.flow.renew_until);if primary(ui,"Renew estimate").clicked(){let date=self.flow.renew_until.clone();self.commit(|d|d.renew_estimate(q.id,&date));if self.error.is_empty(){self.dialog="detail".into()}}}else{field(ui,"Invoice date",&mut self.flow.conversion_date);field(ui,"Payment due date",&mut self.flow.conversion_due);field(ui,"Odometer reading (optional)",&mut self.flow.conversion_mileage);let mut preview=q.clone();preview.rate=self.d.tax_rate(&self.flow.conversion_date);preview.tax_override=None;report_row(ui,"Estimate total",q.total(),false);report_row(ui,"Invoice total",preview.total(),true);if q.rate!=preview.rate{ui.colored_label(ORANGE,format!("The tax rate on this invoice date is {:.2}%; quoted pre-tax prices are retained.",preview.rate as f64/100.));}ui.label("All lines carry over. The estimate stays in the customer's history, with a link to this new invoice.");if self.protect(&self.flow.conversion_date){ui.checkbox(&mut self.unlock,"Confirm invoice posting in the closed period (audited)");}if primary(ui,"Create linked invoice").clicked(){let date=self.flow.conversion_date.clone();let due=self.flow.conversion_due.clone();let mileage=self.flow.conversion_mileage.clone();let mut created=None;self.commit(|d|{created=Some(d.convert_estimate(q.id,&date,&due,&mileage)?);Ok(())});if self.error.is_empty(){if let Some(id)=created{self.flow.list_mode=0;self.filter="All invoices".into();self.view_invoice(id);self.notice="Invoice created. The original estimate and its history are preserved.".into();}}}}if ui.button("Back to estimate").clicked(){self.dialog="detail".into()}if !self.error.is_empty(){ui.colored_label(ORANGE,&self.error);}});});
-        if !open {
+        if ui.button("Back to estimate").clicked() {
             self.dialog = "detail".into();
-            self.error.clear();
         }
-        true
+        if !self.error.is_empty() {
+            ui.colored_label(ORANGE, &self.error);
+        }
     }
 }
 impl ShopApp {
@@ -702,6 +782,28 @@ impl ShopApp {
                 }
             });
             ui.add_space(8.);
+            ui.horizontal(|ui| {
+                ui.label("Sort");
+                ComboBox::from_id_salt("invoice_sort")
+                    .selected_text(
+                        ["Newest first", "Oldest first", "Largest balance", "Customer A–Z"]
+                            [self.flow.invoice_sort.min(3)],
+                    )
+                    .show_ui(ui, |ui| {
+                        for (index, label) in [
+                            "Newest first",
+                            "Oldest first",
+                            "Largest balance",
+                            "Customer A–Z",
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            ui.selectable_value(&mut self.flow.invoice_sort, index, *label);
+                        }
+                    });
+                ui.checkbox(&mut self.flow.invoice_compact, "Compact rows");
+            });
             if !self.d.invoices.iter().any(|i| self.matches_invoice(i)) {
                 ui.add_space(15.);
                 ui.label(
@@ -800,7 +902,7 @@ mod tests {
             },
             |ctx| {
                 if view == 2 {
-                    app.workflow_modal(ctx);
+                    CentralPanel::default().show(ctx, |ui| app.estimate_workflow_page(ui));
                 } else {
                     CentralPanel::default().show(ctx, |ui| {
                         if view == 0 {

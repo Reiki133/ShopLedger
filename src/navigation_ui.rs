@@ -50,6 +50,7 @@ fn page_name(page: usize) -> &'static str {
         "Daily operations",
         "All records",
         "Record details",
+        "Chart of accounts",
     ]
     .get(page)
     .copied()
@@ -71,6 +72,10 @@ fn editing(view: &View) -> bool {
         "email",
         "tax_adjust",
         "interest_edit",
+        "bank_match",
+        "companies",
+        "convert_estimate",
+        "renew_estimate",
     ]
     .contains(&view.dialog.as_str())
 }
@@ -309,7 +314,7 @@ impl ShopApp {
         }
     }
     pub(super) fn page_search_bar(&mut self, ui: &mut Ui) {
-        let page = self.page.min(11);
+        let page = self.page.min(12);
         let tab = self.active_tab_id();
         ui.horizontal(|ui| {
             let query = &mut self.page_queries[page];
@@ -492,6 +497,8 @@ impl ShopApp {
         }
     }
     pub(super) fn open_record(&mut self, target: Target, new_tab: bool) {
+        self.pending_workspace_close = false;
+        self.pending_workspace_close_dialog.clear();
         if new_tab {
             self.new_tab(false);
         } else {
@@ -691,6 +698,8 @@ impl ShopApp {
         self.restore_view(&view);
     }
     fn new_tab(&mut self, duplicate: bool) {
+        self.pending_workspace_close = false;
+        self.pending_workspace_close_dialog.clear();
         self.save_current_tab();
         let mut current = self.capture_view();
         if !duplicate {
@@ -723,7 +732,7 @@ impl ShopApp {
         }
         self.nav.tabs[self.nav.active].current = self.capture_view();
     }
-    fn history_step(&mut self, forward: bool) {
+    pub(super) fn history_step(&mut self, forward: bool) {
         self.save_current_tab();
         let tab = &mut self.nav.tabs[self.nav.active];
         let next = if forward {
@@ -741,22 +750,37 @@ impl ShopApp {
             self.restore_view(&next);
         }
     }
+    pub(super) fn can_go_back(&self) -> bool {
+        self.nav.tabs
+            .get(self.nav.active)
+            .map(|tab| !tab.back.is_empty())
+            .unwrap_or(false)
+    }
+    pub(super) fn current_page_label(&self) -> &'static str {
+        page_name(self.page)
+    }
     pub(super) fn navigate_page(&mut self, page: usize) {
         self.sync_navigation();
+        self.pending_workspace_close = false;
+        self.pending_workspace_close_dialog.clear();
         self.page = page;
         self.dialog.clear();
         self.record = None;
         self.unlock = false;
-        self.search = self.page_queries[page.min(11)].clone();
+        self.search = self.page_queries[page.min(12)].clone();
     }
     pub(super) fn open_global_search(&mut self) {
         // Search is a workspace; the top query never becomes a local page filter.
+        self.pending_workspace_close = false;
+        self.pending_workspace_close_dialog.clear();
         self.page = 10;
         self.dialog.clear();
         self.record = None;
     }
     fn close_tab(&mut self, index: usize, confirmed: bool) {
         self.save_current_tab();
+        self.pending_workspace_close = false;
+        self.pending_workspace_close_dialog.clear();
         if index >= self.nav.tabs.len() {
             return;
         }
@@ -785,7 +809,7 @@ impl ShopApp {
         self.nav.close = None;
     }
     pub(super) fn navigation_shortcuts(&mut self, ctx: &Context) {
-        let (new, close, next, back, forward, search) = ctx.input_mut(|i| {
+        let (new, close, next, back, forward, search, fullscreen) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND, Key::T),
                 i.consume_key(Modifiers::COMMAND, Key::W),
@@ -793,6 +817,7 @@ impl ShopApp {
                 i.consume_key(Modifiers::ALT, Key::ArrowLeft),
                 i.consume_key(Modifiers::ALT, Key::ArrowRight),
                 i.consume_key(Modifiers::COMMAND, Key::L),
+                i.consume_key(Modifiers::NONE, Key::F11),
             )
         });
         if new {
@@ -812,6 +837,10 @@ impl ShopApp {
         }
         if search {
             ctx.memory_mut(|m| m.request_focus(Id::new("global_search")));
+        }
+        if fullscreen && !self.dialog.is_empty() {
+            self.popup_fullscreen = !self.popup_fullscreen;
+            ctx.request_repaint();
         }
     }
     pub(super) fn navigation_bar(&mut self, ctx: &Context) {
@@ -957,7 +986,7 @@ struct View {
     popup_fullscreen: bool,
     work: WorkView,
     global_query: String,
-    page_queries: [String; 12],
+    page_queries: [String; 13],
     record: Option<crate::records::Target>,
     search_kind: String,
     brand: crate::branding::DocumentStyle,
@@ -1061,6 +1090,8 @@ impl ShopApp {
         }
     }
     fn restore_view(&mut self, view: &View) {
+        self.pending_workspace_close = false;
+        self.pending_workspace_close_dialog.clear();
         self.search_groups = view.search_groups.clone();
         self.popup_fullscreen = view.popup_fullscreen;
         self.work.restore_view(&view.work);
@@ -1285,6 +1316,37 @@ mod tests {
         assert_eq!(app.page, 2);
         assert_eq!(app.page_queries[2], "Sarah");
         assert_eq!(app.note, "Other tab state");
+    }
+    #[test]
+    fn closing_estimate_workflows_or_company_creation_requires_confirmation() {
+        for mode in ["convert_estimate", "renew_estimate", "companies"] {
+            let ctx = Context::default();
+            let mut app = ShopApp::from_context(&ctx, None);
+            app.dialog = mode.into();
+            app.ensure_navigation();
+
+            app.close_tab(0, false);
+
+            assert_eq!(app.nav.close, Some(0), "{mode}");
+            assert_eq!(app.nav.tabs.len(), 1);
+        }
+    }
+    #[test]
+    fn pending_close_confirmation_does_not_follow_navigation_or_tabs() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        app.ensure_navigation();
+        app.dialog = "invoice".into();
+        app.sync_navigation();
+        app.pending_workspace_close = true;
+
+        app.navigate_page(2);
+        assert!(!app.pending_workspace_close);
+
+        app.new_tab(false);
+        app.pending_workspace_close = true;
+        app.switch_tab(0);
+        assert!(!app.pending_workspace_close);
     }
     #[test]
     fn back_and_forward_restore_filters_dates_and_record_selection() {

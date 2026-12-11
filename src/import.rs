@@ -214,6 +214,74 @@ pub struct ImportResult {
     pub added: usize,
     pub skipped: usize,
     pub warnings: Vec<String>,
+    pub row_errors: Vec<String>,
+}
+fn batch_fingerprint(t: &CsvTable, kind: &str, cutoff: &str) -> String {
+    let canonical = format!("{kind}|{cutoff}|{:?}|{:?}", t.headers, t.rows);
+    let mut fingerprint = 14695981039346656037u64;
+    for b in canonical.bytes() {
+        fingerprint ^= b as u64;
+        fingerprint = fingerprint.wrapping_mul(1099511628211);
+    }
+    format!("{kind}:{fingerprint:016x}")
+}
+pub fn preview_import_rows(
+    d: &Data,
+    t: &CsvTable,
+    m: &Mapping,
+    kind: &str,
+    cutoff: &str,
+    date_format: &str,
+    bank: &str,
+) -> Result<ImportResult, String> {
+    if !date_valid(cutoff) {
+        return Err("Enter a valid cutoff date".into());
+    }
+    let batch = batch_fingerprint(t, kind, cutoff);
+    if d.ops.import_batches.contains(&batch) {
+        return Err(
+            "This exact import batch has already been committed; it will not be posted twice"
+                .into(),
+        );
+    }
+    let mut projected = d.clone();
+    let mut outcome = ImportResult::default();
+    for (index, row) in t.rows.iter().enumerate() {
+        let mut candidate = projected.clone();
+        let row_table = CsvTable {
+            headers: t.headers.clone(),
+            rows: vec![row.clone()],
+        };
+        match import_rows_unchecked(
+            &mut candidate,
+            &row_table,
+            m,
+            kind,
+            cutoff,
+            date_format,
+            bank,
+        ) {
+            Ok(result) => {
+                candidate.ops.import_batches.pop();
+                projected = candidate;
+                outcome.added += result.added;
+                outcome.skipped += result.skipped;
+                outcome.warnings.extend(result.warnings.into_iter().map(|warning| {
+                    warning.replacen("Row 2:", &format!("Row {}:", index + 2), 1)
+                }));
+            }
+            Err(error) => {
+                let message = error
+                    .split_once(": ")
+                    .map(|(_, message)| message)
+                    .unwrap_or(&error);
+                outcome
+                    .row_errors
+                    .push(format!("Row {}: {message}", index + 2));
+            }
+        }
+    }
+    Ok(outcome)
 }
 pub fn import_rows(
     d: &mut Data,
@@ -224,13 +292,29 @@ pub fn import_rows(
     date_format: &str,
     bank: &str,
 ) -> Result<ImportResult, String> {
-    let canonical = format!("{kind}|{cutoff}|{:?}|{:?}", t.headers, t.rows);
-    let mut fingerprint = 14695981039346656037u64;
-    for b in canonical.bytes() {
-        fingerprint ^= b as u64;
-        fingerprint = fingerprint.wrapping_mul(1099511628211);
+    let preview = preview_import_rows(d, t, m, kind, cutoff, date_format, bank)?;
+    if !preview.row_errors.is_empty() {
+        let mut details = preview.row_errors;
+        details.extend(preview.warnings);
+        return Err(format!(
+            "Preview found issues: {} rows can be added, {} duplicates skipped.\n{}",
+            preview.added,
+            preview.skipped,
+            details.join("\n")
+        ));
     }
-    let batch = format!("{kind}:{fingerprint:016x}");
+    import_rows_unchecked(d, t, m, kind, cutoff, date_format, bank)
+}
+fn import_rows_unchecked(
+    d: &mut Data,
+    t: &CsvTable,
+    m: &Mapping,
+    kind: &str,
+    cutoff: &str,
+    date_format: &str,
+    bank: &str,
+) -> Result<ImportResult, String> {
+    let batch = batch_fingerprint(t, kind, cutoff);
     if d.ops.import_batches.contains(&batch) {
         return Err(
             "This exact import batch has already been committed; it will not be posted twice"
@@ -354,6 +438,14 @@ pub fn import_rows(
                         kind: kind.into(),
                         cash,
                         active: true,
+                        reporting_class: if kind == "Revenue" {
+                            "Revenue".into()
+                        } else if kind == "Expense" {
+                            "SG&A".into()
+                        } else {
+                            "Other".into()
+                        },
+                        sales_category: String::new(),
                     });
                     outcome.added += 1;
                 }

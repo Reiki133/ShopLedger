@@ -458,13 +458,139 @@ pub fn keyring(company: &str, kind: &str, save: Option<&str>) -> Result<String, 
             Err("The operating-system keyring could not store or retrieve this credential. Unlock your keyring or enter it for this session.".into())
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        windows_credentials::access(company, kind, save)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = (company, kind, save);
-        Err(
-            "Enter credentials for this session. OS keyring integration is available on Linux."
-                .into(),
-        )
+        Err("Enter credentials for this session. OS keyring integration is available on Windows and Linux.".into())
+    }
+}
+#[cfg(target_os = "windows")]
+mod windows_credentials {
+    use std::{ffi::c_void, io, slice};
+
+    #[repr(C)]
+    struct FileTime {
+        low_date_time: u32,
+        high_date_time: u32,
+    }
+
+    #[repr(C)]
+    struct Credential {
+        flags: u32,
+        credential_type: u32,
+        target_name: *mut u16,
+        comment: *mut u16,
+        last_written: FileTime,
+        credential_blob_size: u32,
+        credential_blob: *mut u8,
+        persist: u32,
+        attribute_count: u32,
+        attributes: *mut c_void,
+        target_alias: *mut u16,
+        user_name: *mut u16,
+    }
+
+    #[link(name = "Advapi32")]
+    extern "system" {
+        fn CredWriteW(credential: *const Credential, flags: u32) -> i32;
+        fn CredReadW(
+            target_name: *const u16,
+            credential_type: u32,
+            flags: u32,
+            credential: *mut *mut Credential,
+        ) -> i32;
+        fn CredFree(buffer: *mut c_void);
+    }
+
+    pub(super) fn access(company: &str, kind: &str, save: Option<&str>) -> Result<String, String> {
+        const CRED_TYPE_GENERIC: u32 = 1;
+        const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
+        const CRED_MAX_CREDENTIAL_BLOB_SIZE: usize = 2560;
+
+        let target_name = format!("ShopLedger/{company}/{kind}")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>();
+        if let Some(secret) = save {
+            if secret.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE {
+                return Err("Credential is too long to store in Windows Credential Manager".into());
+            }
+            let mut secret = secret.as_bytes().to_vec();
+            let credential = Credential {
+                flags: 0,
+                credential_type: CRED_TYPE_GENERIC,
+                target_name: target_name.as_ptr() as *mut u16,
+                comment: std::ptr::null_mut(),
+                last_written: FileTime {
+                    low_date_time: 0,
+                    high_date_time: 0,
+                },
+                credential_blob_size: secret.len() as u32,
+                credential_blob: if secret.is_empty() {
+                    std::ptr::null_mut()
+                } else {
+                    secret.as_mut_ptr()
+                },
+                persist: CRED_PERSIST_LOCAL_MACHINE,
+                attribute_count: 0,
+                attributes: std::ptr::null_mut(),
+                target_alias: std::ptr::null_mut(),
+                user_name: std::ptr::null_mut(),
+            };
+            let succeeded = unsafe { CredWriteW(&credential, 0) };
+            if succeeded == 0 {
+                return Err(format!(
+                    "Windows Credential Manager could not save this credential: {}",
+                    io::Error::last_os_error()
+                ));
+            }
+            return Ok(String::new());
+        }
+
+        let mut credential = std::ptr::null_mut();
+        let succeeded = unsafe {
+            CredReadW(
+                target_name.as_ptr(),
+                CRED_TYPE_GENERIC,
+                0,
+                &mut credential,
+            )
+        };
+        if succeeded == 0 {
+            return Err(format!(
+                "Windows Credential Manager could not retrieve this credential: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        if credential.is_null() {
+            return Err("Windows Credential Manager returned an empty credential".into());
+        }
+        let value = unsafe {
+            let entry = &*credential;
+            if entry.credential_blob_size == 0 {
+                Some(Vec::new())
+            } else if entry.credential_blob.is_null() {
+                None
+            } else {
+                Some(
+                    slice::from_raw_parts(
+                        entry.credential_blob,
+                        entry.credential_blob_size as usize,
+                    )
+                    .to_vec(),
+                )
+            }
+        };
+        unsafe { CredFree(credential.cast()) };
+        let bytes = value.ok_or_else(|| {
+            "Windows Credential Manager returned an invalid credential".to_string()
+        })?;
+        String::from_utf8(bytes)
+            .map_err(|error| format!("Stored credential is not valid UTF-8: {error}"))
     }
 }
 pub fn encrypt_backup(

@@ -418,6 +418,15 @@ fn tax_adjustments_and_remittance_have_distinct_reporting() {
     assert_eq!(d.hst_activity("0000", "9999"), (1300, 0, 0));
     d.save_tax_return(r.clone()).unwrap();
     assert!(d.save_tax_return(r).is_err());
+    let original_id = d.ops.tax_returns[0].id;
+    let mut amendment = d.tax_summary("2027-01-01", "2027-01-31");
+    amendment.amends = Some(original_id);
+    amendment.amendment_reason = "Corrected purchase tax support".into();
+    d.save_tax_return(amendment).unwrap();
+    assert_eq!(d.ops.tax_returns.len(), 2);
+    assert_eq!(d.ops.tax_returns[1].amends, Some(original_id));
+    let duplicate_amendment = d.ops.tax_returns[1].clone();
+    assert!(d.save_tax_return(duplicate_amendment).is_err());
     balanced(&d);
 }
 #[test]
@@ -445,10 +454,66 @@ fn bank_matching_and_reconciliation_cannot_duplicate_entries() {
         .is_err());
     d.reconcile("Bank account", "2027-01-31", 0, 11300, vec![idx])
         .unwrap();
+    let reconciliation_id = d.ops.reconciliations[0].id;
+    assert!(d.unmatch_bank(rid, "Fix incorrect match").is_err());
     assert!(d
-        .reconcile("Bank account", "2027-02-28", 11300, 22600, vec![idx])
+        .reverse_reconciliation(reconciliation_id, "  ")
         .is_err());
+    d.reverse_reconciliation(reconciliation_id, "Statement was imported incorrectly")
+        .unwrap();
+    assert!(d.unmatch_bank(rid, "  ").is_err());
+    d.unmatch_bank(rid, "Ledger entry was not the statement transaction")
+        .unwrap();
+    assert_eq!(d.ops.bank_rows[0].matched, None);
+    d.match_bank(rid, idx).unwrap();
+    d.reconcile("Bank account", "2027-02-28", 11300, 22600, vec![idx])
+        .unwrap();
+    assert!(d.ops.reconciliations[0].reversed);
+    assert!(!d.ops.reconciliations[1].reversed);
+    assert!(d
+        .reverse_reconciliation(reconciliation_id, "Reverse old statement")
+        .is_err());
+    assert!(d.unmatch_bank(rid, "Try to undo active reconciliation").is_err());
     balanced(&d);
+}
+#[test]
+fn import_preview_reports_bad_rows_without_mutating_books() {
+    let mut d = books();
+    let table = CsvTable {
+        headers: vec!["Name".into(), "Email".into()],
+        rows: vec![
+            vec!["New customer".into(), "new@example.com".into()],
+            vec![String::new(), "missing-name@example.com".into()],
+        ],
+    };
+    let mapping = suggested(&table);
+    let original_count = d.customers.len();
+
+    let preview = preview_import_rows(
+        &d,
+        &table,
+        &mapping,
+        "Customers",
+        "2027-01-01",
+        "%Y-%m-%d",
+        "Bank account",
+    )
+    .unwrap();
+
+    assert_eq!(preview.added, 1);
+    assert_eq!(preview.row_errors, vec!["Row 3: Map the customer name column"]);
+    assert_eq!(d.customers.len(), original_count);
+    assert!(import_rows(
+        &mut d,
+        &table,
+        &mapping,
+        "Customers",
+        "2027-01-01",
+        "%Y-%m-%d",
+        "Bank account",
+    )
+    .is_err());
+    assert_eq!(d.customers.len(), original_count);
 }
 #[test]
 fn cashflow_transfer_has_no_revenue_or_expense() {
@@ -608,6 +673,40 @@ fn csv_quotes_newlines_and_migration_keep_original_memos() {
     .is_err());
 }
 #[test]
+fn import_preview_reports_each_invalid_row_without_mutating_books() {
+    let table = parse_csv(
+        "Name,Email\nPreview customer,preview@example.com\n,missing-name@example.com\n",
+    )
+    .unwrap();
+    let mapping = suggested(&table);
+    let mut d = books();
+    let original_customers = d.customers.len();
+    let result = preview_import_rows(
+        &d,
+        &table,
+        &mapping,
+        "Customers",
+        "2027-01-01",
+        "%Y-%m-%d",
+        "Bank account",
+    )
+    .unwrap();
+    assert_eq!(result.added, 1);
+    assert_eq!(result.row_errors, vec!["Row 3: Map the customer name column"]);
+    assert_eq!(d.customers.len(), original_customers);
+    assert!(import_rows(
+        &mut d,
+        &table,
+        &mapping,
+        "Customers",
+        "2027-01-01",
+        "%Y-%m-%d",
+        "Bank account",
+    )
+    .is_err());
+    assert_eq!(d.customers.len(), original_customers);
+}
+#[test]
 fn opening_receivables_do_not_inflate_current_revenue() {
     let t = parse_csv(
         "Invoice,Customer,Open balance,Memo\nOLD-1,Scenario customer,100.00,Unpaid at cutoff\n",
@@ -670,6 +769,22 @@ fn monthly_backup_schedule_catches_missed_months() {
     );
     assert_eq!(monthly_backup_due("2027-01", "2027-01-31", 5), None);
 }
+
+#[test]
+fn renaming_an_account_preserves_posted_purchase_history() {
+    let mut d = books();
+    let id = purchase(&mut d, 10000, 1300, false);
+    let before = d.account("Parts & supplies", "0000", "9999");
+
+    d.rename_account("Parts & supplies", "Parts").unwrap();
+
+    assert_eq!(d.account("Parts", "0000", "9999"), before);
+    assert!(d.journal.iter().flat_map(|entry| &entry.splits).any(|(account, _)| account == "Parts"));
+    assert!(d.ops.purchase_lines.iter().any(|line| line.expense == id && line.category == "Parts"));
+    assert!(d.ops.accounts.iter().any(|account| account.name == "Parts" && account.reporting_class() == "COGS"));
+    balanced(&d);
+}
+
 #[test]
 fn full_mixed_purchase_return_reverses_each_cost_account() {
     let mut d = books();
@@ -819,18 +934,179 @@ fn correcting_a_posted_invoice_keeps_versions_and_balanced_entries() {
 }
 
 #[test]
-fn paid_invoice_must_resolve_allocations_before_correction() {
+fn correcting_a_posted_invoice_does_not_require_a_reason() {
+    let mut d = books();
+    let id = sell(&mut d, "INV-CORRECT-NO-REASON", 10000, "2027-01-01");
+    let mut corrected = d.invoices.iter().find(|invoice| invoice.id == id).unwrap().clone();
+    corrected.lines[0].price = 11000;
+
+    d.correct_invoice(id, corrected, "2027-01-02", "  ").unwrap();
+
+    let corrected_event = d.ops.invoice_events.iter()
+        .find(|event| event.invoice == id && event.action == "Corrected")
+        .unwrap();
+    assert!(corrected_event.reason.is_empty());
+    let correction_entries = d.journal.iter()
+        .filter(|entry| entry.reference == "INV-CORRECT-NO-REASON")
+        .collect::<Vec<_>>();
+    assert!(correction_entries.iter().any(|entry| entry.memo == "Invoice correction reversal"));
+    assert!(correction_entries.iter().any(|entry| entry.memo == "Corrected invoice"));
+    balanced(&d);
+}
+
+#[test]
+fn invoice_lines_post_to_the_configured_revenue_accounts() {
+    let mut d = books();
+    sell(&mut d, "INV-SEED", 10000, "2027-01-01");
+    d.rename_account("Parts revenue", "Components revenue").unwrap();
+    d.ops.accounts
+        .iter_mut()
+        .find(|account| account.name == "Parts revenue")
+        .unwrap()
+        .name = "Components revenue".into();
+    let mut invoice = d.invoices[0].clone();
+    invoice.id = 0;
+    invoice.number = "INV-MIXED-REVENUE".into();
+    invoice.lines[0].category = "Labour".into();
+    invoice.lines.push(Line {
+        description: "Part".into(),
+        category: "Parts".into(),
+        qty: 1,
+        price: 5000,
+        taxable: true,
+        hours: 0,
+        employee: String::new(),
+    });
+    invoice.discount = 1000;
+
+    d.issue(invoice).unwrap();
+
+    let splits = d.journal.iter()
+        .find(|entry| entry.reference == "INV-MIXED-REVENUE")
+        .unwrap()
+        .splits.clone();
+    assert!(splits.iter().any(|(account, amount)| account == "Service revenue" && *amount == -9334));
+    assert!(splits.iter().any(|(account, amount)| account == "Components revenue" && *amount == -4666));
+    let invoice_id = d.invoices.iter().find(|invoice| invoice.number == "INV-MIXED-REVENUE").unwrap().id;
+    d.credit_invoice(invoice_id, 14000, 1820, "2027-01-02", "Full credit").unwrap();
+    let credit = d.journal.iter().find(|entry| entry.reference.starts_with("CR-")).unwrap();
+    assert!(credit.splits.iter().any(|(account, amount)| account == "Service revenue" && *amount == 9334));
+    assert!(credit.splits.iter().any(|(account, amount)| account == "Components revenue" && *amount == 4666));
+    balanced(&d);
+}
+
+#[test]
+fn paid_invoice_can_be_corrected_without_losing_its_payment() {
     let mut d = books();
     let id = sell(&mut d, "INV-PAID-CORRECTION", 10000, "2027-01-01");
     d.pay(id, 1000, "Debit", "2027-01-02", "PAY-1").unwrap();
-    let corrected = d
+    let mut corrected = d
         .invoices
         .iter()
         .find(|invoice| invoice.id == id)
         .unwrap()
         .clone();
-    assert!(d
-        .correct_invoice(id, corrected, "2027-01-03", "Should be blocked")
-        .unwrap_err()
-        .contains("payments"));
+    corrected.lines[0].price = 12000;
+
+    d.correct_invoice(id, corrected, "2027-01-03", "Updated approved work")
+        .unwrap();
+
+    let current = d.invoices.iter().find(|invoice| invoice.id == id).unwrap();
+    assert_eq!(d.paid(id), 1000);
+    assert_eq!(
+        d.account("Accounts receivable", "0000", "9999"),
+        current.total() - 1000
+    );
+    balanced(&d);
+}
+
+#[test]
+fn invoice_correction_moves_cash_overpayment_to_customer_deposit() {
+    let mut d = books();
+    let id = sell(&mut d, "INV-CORRECTION-OVERPAY", 10000, "2027-01-01");
+    d.pay(id, 11300, "Debit", "2027-01-02", "PAY-FULL").unwrap();
+    let mut corrected = d.invoices.iter().find(|invoice| invoice.id == id).unwrap().clone();
+    corrected.lines[0].price = 5000;
+
+    d.correct_invoice(id, corrected, "2027-01-03", "Reduced approved scope")
+        .unwrap();
+
+    assert_eq!(d.account("Accounts receivable", "0000", "9999"), 0);
+    assert_eq!(d.paid(id), 5650);
+    assert_eq!(
+        d.balance(d.invoices.iter().find(|invoice| invoice.id == id).unwrap()),
+        0
+    );
+    assert!(d.ops.deposits.iter().any(|deposit| {
+        deposit.kind == "Correction credit"
+            && deposit.correction_invoice == Some(id)
+            && deposit.amount == 5650
+    }));
+    assert!(d.journal.iter().any(|entry| {
+        entry.memo == "Move invoice correction overpayment to customer deposit"
+    }));
+    balanced(&d);
+}
+
+#[test]
+fn invoice_correction_releases_excess_applied_customer_credit() {
+    let mut d = books();
+    let source = sell(&mut d, "INV-CREDIT-SOURCE", 10000, "2027-01-01");
+    d.pay(source, 11300, "Debit", "2027-01-02", "PAY-CREDIT").unwrap();
+    let credit = d
+        .credit_invoice(source, 10000, 1300, "2027-01-03", "Full credit")
+        .unwrap();
+    let target = sell(&mut d, "INV-CREDIT-TARGET", 10000, "2027-01-04");
+    d.apply_customer_funds("Credit", credit, target, 11300, "2027-01-04")
+        .unwrap();
+    let mut corrected = d
+        .invoices
+        .iter()
+        .find(|invoice| invoice.id == target)
+        .unwrap()
+        .clone();
+    corrected.lines[0].price = 5000;
+
+    d.correct_invoice(target, corrected, "2027-01-05", "Reduced approved scope")
+        .unwrap();
+
+    assert_eq!(d.credit_available(credit), 5650);
+    assert_eq!(d.credit_applied(target), 5650);
+    assert_eq!(d.account("Accounts receivable", "0000", "9999"), 0);
+    assert!(d.journal.iter().any(|entry| {
+        entry.memo == format!("Release applied customer credit CR-{credit}")
+    }));
+    balanced(&d);
+}
+
+#[test]
+fn invoice_correction_releases_excess_applied_customer_deposit() {
+    let mut d = books();
+    let deposit = d
+        .take_deposit(1, 15000, "E-transfer", "Bank account", "2027-01-01", "Future job")
+        .unwrap();
+    let target = sell(&mut d, "INV-DEPOSIT-TARGET", 10000, "2027-01-02");
+    d.apply_customer_funds("Deposit", deposit, target, 11300, "2027-01-02")
+        .unwrap();
+    let mut corrected = d
+        .invoices
+        .iter()
+        .find(|invoice| invoice.id == target)
+        .unwrap()
+        .clone();
+    corrected.lines[0].price = 5000;
+
+    d.correct_invoice(target, corrected, "2027-01-03", "Reduced approved scope")
+        .unwrap();
+
+    assert_eq!(d.deposit_available(deposit), 9350);
+    assert_eq!(d.paid(target), 5650);
+    assert_eq!(d.account("Accounts receivable", "0000", "9999"), 0);
+    assert!(d.ops.deposit_allocations.iter().any(|allocation| {
+        allocation.source == deposit && allocation.invoice == target && allocation.amount == -5650
+    }));
+    assert!(d.journal.iter().any(|entry| {
+        entry.memo == format!("Release applied customer deposit DEP-{deposit}")
+    }));
+    balanced(&d);
 }

@@ -22,10 +22,17 @@ impl ShopApp {
             self.dialog.clear();
         }
         self.pending_workspace_close = false;
+        self.pending_workspace_close_dialog.clear();
         self.error.clear();
     }
     pub(super) fn record_workspace(&mut self, ctx: &Context) {
-        if !self.is_record_workspace() {
+        if !self.is_record_workspace()
+            || matches!(
+                self.dialog.as_str(),
+                "invoice" | "detail" | "customer" | "vendor" | "expense"
+                    | "history" | "item" | "journal" | "branding"
+            )
+        {
             return;
         }
         let mode = self.dialog.clone();
@@ -77,6 +84,7 @@ impl ShopApp {
                         if ui.button("Close  ×").clicked() {
                             if editing {
                                 self.pending_workspace_close = true;
+                                self.pending_workspace_close_dialog = mode.clone();
                             } else {
                                 self.close_record_workspace();
                             }
@@ -97,6 +105,7 @@ impl ShopApp {
                                 );
                                 if ui.button("Keep editing").clicked() {
                                     self.pending_workspace_close = false;
+                                    self.pending_workspace_close_dialog.clear();
                                 }
                                 if ui.button("Discard changes").clicked() {
                                     self.close_record_workspace();
@@ -202,9 +211,13 @@ mod tests {
                 ..Default::default()
             },
             |ctx| {
-                app.record_workspace(ctx);
-                CentralPanel::default().show(ctx, |_| {});
-                app.modal(ctx);
+                if app.full_page_dialog_active() {
+                    CentralPanel::default().show(ctx, |ui| app.full_page_dialog(ui));
+                } else {
+                    app.record_workspace(ctx);
+                    CentralPanel::default().show(ctx, |_| {});
+                    app.modal(ctx);
+                }
             },
         )
     }
@@ -266,6 +279,42 @@ mod tests {
         assert_eq!(app.dialog, "invoice");
     }
     #[test]
+    fn close_confirmation_does_not_follow_a_different_dialog() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        app.dialog = "invoice".into();
+        app.pending_workspace_close = true;
+        app.pending_workspace_close_dialog = "invoice".into();
+        app.dialog = "customer".into();
+
+        frame(&mut app, &ctx, vec![], vec2(1440., 940.));
+
+        assert!(!app.pending_workspace_close);
+    }
+    #[test]
+    fn labor_employee_picker_uses_the_company_roster() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        let size = vec2(1440., 940.);
+        app.new_invoice();
+        app.lines[0].category = "Labour".into();
+        app.d.ops.employees = vec!["Jamie".into(), "Riley".into()];
+
+        let out = frame(&mut app, &ctx, vec![], size);
+        click(
+            &mut app,
+            &ctx,
+            button(&out, "Internal hours & employee (optional)"),
+            size,
+        );
+        let out = frame(&mut app, &ctx, vec![], size);
+        click(&mut app, &ctx, button(&out, "Unassigned"), size);
+        let out = frame(&mut app, &ctx, vec![], size);
+        click(&mut app, &ctx, button(&out, "Riley"), size);
+
+        assert_eq!(app.lines[0].employee, "Riley");
+    }
+    #[test]
     fn record_workspaces_and_focused_modals_render_at_two_window_sizes() {
         let ctx = Context::default();
         let mut app = ShopApp::from_context(&ctx, None);
@@ -286,10 +335,22 @@ mod tests {
                 "purchase_detail",
                 "renew_estimate",
                 "convert_estimate",
+                "companies",
+                "email",
+                "statement",
+                "recurring",
+                "asset",
+                "transfer",
+                "bank_match",
+                "interest_edit",
+                "tax_adjust",
             ] {
                 app.dialog = mode.into();
                 frame(&mut app, &ctx, vec![], size);
             }
+            app.dialog.clear();
+            app.navigate_page(12);
+            frame(&mut app, &ctx, vec![], size);
         }
     }
 }

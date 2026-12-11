@@ -85,6 +85,7 @@ pub(super) struct WorkState {
     pub asset: Asset,
     pub purchase_lines: Vec<PurchaseEdit>,
     pub bank_tab: usize,
+    pub bank_unmatched_only: bool,
     pub bank_row: u64,
     pub ledger_entry: usize,
     pub category: String,
@@ -100,6 +101,9 @@ pub(super) struct WorkState {
     pub mapping: importer::Mapping,
     pub preview: Option<importer::ImportResult>,
     pub confirmed_import: bool,
+    pub purchase_filter: String,
+    pub purchase_sort: usize,
+    pub purchase_compact: bool,
     pub restore_path: String,
     pub restore_confirm: bool,
     pub journal_lines: Vec<JournalEdit>,
@@ -109,11 +113,14 @@ pub(super) struct WorkState {
     pub new_account: String,
     pub new_account_kind: String,
     pub new_account_cash: bool,
+    pub new_account_category: String,
     pub rate_date: String,
     pub rate: String,
     pub tax_line: String,
     pub instalments: String,
     pub rebates: String,
+    pub tax_amends: Option<u64>,
+    pub tax_amendment_reason: String,
     pub grace: i64,
     pub rule_mode: String,
     policy_loaded: bool,
@@ -124,6 +131,7 @@ pub(super) struct WorkState {
     pub markup_percent: String,
     pub new_terms_name: String,
     pub new_terms_days: i64,
+    pub new_employee: String,
     pub share: Option<SharedViewer>,
     pub share_port: u16,
 }
@@ -163,6 +171,7 @@ pub(super) struct WorkView {
     asset: Asset,
     purchase_lines: Vec<PurchaseEdit>,
     bank_tab: usize,
+    bank_unmatched_only: bool,
     bank_row: u64,
     ledger_entry: usize,
     category: String,
@@ -178,6 +187,9 @@ pub(super) struct WorkView {
     mapping: importer::Mapping,
     preview: Option<importer::ImportResult>,
     confirmed_import: bool,
+    purchase_filter: String,
+    purchase_sort: usize,
+    purchase_compact: bool,
     restore_path: String,
     restore_confirm: bool,
     journal_lines: Vec<JournalEdit>,
@@ -187,11 +199,14 @@ pub(super) struct WorkView {
     new_account: String,
     new_account_kind: String,
     new_account_cash: bool,
+    new_account_category: String,
     rate_date: String,
     rate: String,
     tax_line: String,
     instalments: String,
     rebates: String,
+    tax_amends: Option<u64>,
+    tax_amendment_reason: String,
     grace: i64,
     rule_mode: String,
     policy_loaded: bool,
@@ -238,6 +253,7 @@ impl WorkState {
             asset: self.asset.clone(),
             purchase_lines: self.purchase_lines.clone(),
             bank_tab: self.bank_tab.clone(),
+            bank_unmatched_only: self.bank_unmatched_only.clone(),
             bank_row: self.bank_row.clone(),
             ledger_entry: self.ledger_entry.clone(),
             category: self.category.clone(),
@@ -253,6 +269,9 @@ impl WorkState {
             mapping: self.mapping.clone(),
             preview: self.preview.clone(),
             confirmed_import: self.confirmed_import.clone(),
+            purchase_filter: self.purchase_filter.clone(),
+            purchase_sort: self.purchase_sort.clone(),
+            purchase_compact: self.purchase_compact.clone(),
             restore_path: self.restore_path.clone(),
             restore_confirm: self.restore_confirm.clone(),
             journal_lines: self.journal_lines.clone(),
@@ -262,11 +281,14 @@ impl WorkState {
             new_account: self.new_account.clone(),
             new_account_kind: self.new_account_kind.clone(),
             new_account_cash: self.new_account_cash.clone(),
+            new_account_category: self.new_account_category.clone(),
             rate_date: self.rate_date.clone(),
             rate: self.rate.clone(),
             tax_line: self.tax_line.clone(),
             instalments: self.instalments.clone(),
             rebates: self.rebates.clone(),
+            tax_amends: self.tax_amends.clone(),
+            tax_amendment_reason: self.tax_amendment_reason.clone(),
             grace: self.grace.clone(),
             rule_mode: self.rule_mode.clone(),
             policy_loaded: self.policy_loaded.clone(),
@@ -312,6 +334,7 @@ impl WorkState {
         self.asset = view.asset.clone();
         self.purchase_lines = view.purchase_lines.clone();
         self.bank_tab = view.bank_tab.clone();
+        self.bank_unmatched_only = view.bank_unmatched_only.clone();
         self.bank_row = view.bank_row.clone();
         self.ledger_entry = view.ledger_entry.clone();
         self.category = view.category.clone();
@@ -327,6 +350,9 @@ impl WorkState {
         self.mapping = view.mapping.clone();
         self.preview = view.preview.clone();
         self.confirmed_import = view.confirmed_import.clone();
+        self.purchase_filter = view.purchase_filter.clone();
+        self.purchase_sort = view.purchase_sort.clone();
+        self.purchase_compact = view.purchase_compact.clone();
         self.restore_path = view.restore_path.clone();
         self.restore_confirm = view.restore_confirm.clone();
         self.journal_lines = view.journal_lines.clone();
@@ -336,11 +362,14 @@ impl WorkState {
         self.new_account = view.new_account.clone();
         self.new_account_kind = view.new_account_kind.clone();
         self.new_account_cash = view.new_account_cash.clone();
+        self.new_account_category = view.new_account_category.clone();
         self.rate_date = view.rate_date.clone();
         self.rate = view.rate.clone();
         self.tax_line = view.tax_line.clone();
         self.instalments = view.instalments.clone();
         self.rebates = view.rebates.clone();
+        self.tax_amends = view.tax_amends.clone();
+        self.tax_amendment_reason = view.tax_amendment_reason.clone();
         self.grace = view.grace.clone();
         self.rule_mode = view.rule_mode.clone();
         self.policy_loaded = view.policy_loaded.clone();
@@ -406,6 +435,7 @@ impl Default for WorkState {
             },
             purchase_lines: vec![PurchaseEdit::default()],
             bank_tab: 0,
+            bank_unmatched_only: true,
             bank_row: 0,
             ledger_entry: 0,
             category: "Parts & supplies".into(),
@@ -421,6 +451,9 @@ impl Default for WorkState {
             mapping: importer::Mapping::new(),
             preview: None,
             confirmed_import: false,
+            purchase_filter: "All bills".into(),
+            purchase_sort: 0,
+            purchase_compact: false,
             restore_path: String::new(),
             restore_confirm: false,
             journal_lines: vec![
@@ -436,11 +469,14 @@ impl Default for WorkState {
             new_account: String::new(),
             new_account_kind: "Expense".into(),
             new_account_cash: false,
+            new_account_category: String::new(),
             rate_date: today(),
             rate: "13.00".into(),
             tax_line: "104".into(),
             instalments: "0.00".into(),
             rebates: "0.00".into(),
+            tax_amends: None,
+            tax_amendment_reason: String::new(),
             grace: 30,
             rule_mode: "Default".into(),
             policy_loaded: false,
@@ -451,6 +487,7 @@ impl Default for WorkState {
             markup_percent: "30.00".into(),
             new_terms_name: String::new(),
             new_terms_days: 30,
+            new_employee: String::new(),
             share: None,
             share_port: 8765,
         }
@@ -595,6 +632,8 @@ impl ShopApp {
             self.error = "Wait for the current print/email job before switching companies".into();
             return;
         }
+        self.pending_workspace_close = false;
+        self.pending_workspace_close_dialog.clear();
         let previous_company = self.work.companies.active.clone();
         match self.work.companies.set_active(id) {
             Ok((s, d)) => {
@@ -603,12 +642,14 @@ impl ShopApp {
                 self.store = Some(s);
                 self.d = d;
                 self.settings = self.d.settings.clone();
+                self.settings_invoice_start = self.d.ops.invoice_start;
                 self.brand = self.d.ops.document_style.clone();
                 self.brand_logo_path.clear();
                 self.work.automation_ran = false;
                 self.work.policy_loaded = false;
                 self.work.smtp_password.clear();
                 self.work.backup_password.clear();
+                self.work.new_employee.clear();
                 self.work.account = self.d.ops.bank.clone();
                 self.work.edit_invoice = 0;
                 self.flow = Default::default();
@@ -625,7 +666,7 @@ impl ShopApp {
             Err(e) => self.error = e,
         }
     }
-    fn company_controls(&mut self, ui: &mut Ui) {
+    pub(super) fn company_controls(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 840.);
         ui.label(RichText::new("Company files").size(24.).strong());
         muted(
@@ -965,6 +1006,7 @@ impl ShopApp {
                 taxable: l.taxable,
                 hours: format!("{:.2}", l.hours as f64 / 100.),
                 employee: l.employee.clone(),
+                billed_hours_override: l.category == "Labour" && l.hours > 0,
             })
             .collect();
         self.sync_invoice_flow();
@@ -1057,7 +1099,7 @@ impl ShopApp {
                 self.open_money(
                     "Customer deposit",
                     0,
-                    self.d.customers.first().map(|c| c.id).unwrap_or(0),
+                    0,
                     0,
                 )
             }
@@ -1065,12 +1107,13 @@ impl ShopApp {
                 self.open_money(
                     "Taxable prepayment",
                     0,
-                    self.d.customers.first().map(|c| c.id).unwrap_or(0),
+                    0,
                     0,
                 );
             }
             if ui.button("Customer statement / reminder").clicked() {
-                self.work.party = self.d.customers.first().map(|c| c.id).unwrap_or(0);
+                self.work.party = 0;
+                self.work.statement_vehicle = None;
                 self.dialog = "statement".into()
             }
         });
@@ -1172,11 +1215,14 @@ impl ShopApp {
             ui.add_space(10.);
         }
     }
-    fn money_form(&mut self, ui: &mut Ui) {
+    pub(super) fn money_form(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 630.);
         ui.label(RichText::new(&self.work.action).size(23.).strong());
         if self.work.action == "Customer deposit" || self.work.action == "Taxable prepayment" {
             customer_combo(ui, &self.d, &mut self.work.party, "deposit_customer");
+            if self.work.party == 0 {
+                muted(ui, "Choose the customer who made this payment before posting.");
+            }
         }
         if self.work.action == "Credit invoice" || self.work.action == "Supplier return" {
             field(ui, "Credit / return before tax ($)", &mut self.work.net);
@@ -1211,6 +1257,13 @@ impl ShopApp {
             );
         }
         if primary(ui, "Post transaction").clicked() {
+            if self.work.party == 0
+                && ["Customer deposit", "Taxable prepayment"]
+                    .contains(&self.work.action.as_str())
+            {
+                self.error = "Choose a customer before posting this transaction".into();
+                return;
+            }
             if self.protect(&self.work.date) {
                 self.error = "Confirm the locked-period entry first".into();
                 return;
@@ -1277,7 +1330,7 @@ impl ShopApp {
             Err(e) => self.error = e,
         }
     }
-    fn print_form(&mut self, ui: &mut Ui) {
+    pub(super) fn print_form(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 780.);
         ui.label(RichText::new(&self.work.document_title).size(22.).strong());
         ui.horizontal_wrapped(|ui| {
@@ -1356,7 +1409,7 @@ impl ShopApp {
             muted(ui, &format!("PDF ready: {}", p.display()));
         }
     }
-    fn email_form(&mut self, ui: &mut Ui) {
+    pub(super) fn email_form(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 680.);
         ui.label(
             RichText::new("Email document through Gmail")
@@ -1434,9 +1487,13 @@ impl ShopApp {
         );
         muted(ui,"Passwords stay in memory unless you explicitly save them in the operating-system keyring. An app password requires Google 2-Step Verification.");
     }
-    fn statement_form(&mut self, ui: &mut Ui) {
+    pub(super) fn statement_form(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 860.);
         customer_combo(ui, &self.d, &mut self.work.party, "statement_customer");
+        if self.work.party == 0 {
+            muted(ui, "Choose a customer to preview their balance and create a statement.");
+            return;
+        }
         ui.horizontal(|ui| {
             ui.add(TextEdit::singleline(&mut self.from).desired_width(110.));
             ui.label("to");
@@ -1556,11 +1613,21 @@ impl ShopApp {
     pub(super) fn purchase_editor(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 870.);
         field(ui, "Supplier / vendor", &mut self.expense.vendor);
+        let selected_supplier = self.d.ops.vendors.iter()
+            .find(|vendor| vendor.name.eq_ignore_ascii_case(&self.expense.vendor))
+            .cloned();
         ComboBox::from_id_salt("saved_vendor")
-            .selected_text("Choose saved supplier")
+            .selected_text(selected_supplier.as_ref().map(|vendor| vendor.name.as_str()).unwrap_or("Choose saved supplier"))
             .show_ui(ui, |ui| {
                 for v in &self.d.ops.vendors {
-                    if ui.selectable_label(false, &v.name).clicked() {
+                    let terms = self.d.payment_terms(v.payment_terms_id.or(self.d.ops.default_vendor_terms_id))
+                        .map(|terms| terms.name.as_str())
+                        .unwrap_or("No terms");
+                    let owing = self.d.expenses.iter()
+                        .filter(|expense| expense.vendor == v.name)
+                        .map(|expense| self.d.bill_balance(expense))
+                        .sum::<i64>();
+                    if ui.selectable_label(false, format!("{} · {} · owing {}", v.name, terms, money(owing))).clicked() {
                         self.expense.vendor = v.name.clone();
                         self.expense.due = self.d.vendor_due_date(&v.name, &self.expense.date);
                         if let Some(l) = self.work.purchase_lines.first_mut() {
@@ -1569,6 +1636,26 @@ impl ShopApp {
                     }
                 }
             });
+        if let Some(vendor) = selected_supplier {
+            let terms = self.d.payment_terms(vendor.payment_terms_id.or(self.d.ops.default_vendor_terms_id))
+                .map(|terms| terms.name.clone())
+                .unwrap_or_else(|| "No payment terms".into());
+            let owing = self.d.expenses.iter()
+                .filter(|expense| expense.vendor == vendor.name)
+                .map(|expense| self.d.bill_balance(expense))
+                .sum::<i64>();
+            let contact = [vendor.phone.as_str(), vendor.email.as_str()]
+                .into_iter()
+                .filter(|value| !value.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let detail = if contact.is_empty() {
+                format!("{} · default account: {} · bills owing {}", terms, vendor.category, money(owing))
+            } else {
+                format!("{} · {} · default account: {} · bills owing {}", contact, terms, vendor.category, money(owing))
+            };
+            muted(ui, &detail);
+        }
         ui.horizontal(|ui| {
             ui.label("Date");
             let previous_date = self.expense.date.clone();
@@ -1699,7 +1786,7 @@ impl ShopApp {
             }
         }
     }
-    fn purchase_detail(&mut self, ui: &mut Ui) {
+    pub(super) fn purchase_detail(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 760.);
         let Some(e) = self
             .d
@@ -2156,7 +2243,7 @@ impl ShopApp {
             ui.add_space(10.);
         }
     }
-    fn recurring_form(&mut self, ui: &mut Ui) {
+    pub(super) fn recurring_form(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 620.);
         field(ui, "Vendor", &mut self.work.recurring.vendor);
         account_combo(
@@ -2255,7 +2342,7 @@ impl ShopApp {
             ui.add_space(10.);
         }
     }
-    fn asset_form(&mut self, ui: &mut Ui) {
+    pub(super) fn asset_form(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 600.);
         field(ui, "Asset name", &mut self.work.asset.name);
         field(ui, "Acquisition date", &mut self.work.asset.date);
@@ -2348,7 +2435,9 @@ impl ShopApp {
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if self.d.ops.reconciliations.iter().any(|r| {
-                                    r.account == self.work.account && r.entries.contains(&n)
+                                    !r.reversed
+                                        && r.account == self.work.account
+                                        && r.entries.contains(&n)
                                 }) {
                                     badge(ui, "Reconciled");
                                 }
@@ -2360,6 +2449,7 @@ impl ShopApp {
                 });
             }
             1 => {
+                ui.checkbox(&mut self.work.bank_unmatched_only, "Unmatched rows only");
                 for r in self
                     .d
                     .ops
@@ -2368,6 +2458,7 @@ impl ShopApp {
                     .into_iter()
                     .filter(|r| {
                         r.account == self.work.account
+                            && (!self.work.bank_unmatched_only || r.matched.is_none())
                             && crate::records::matches(
                                 &self.search,
                                 &format!("{} {} {}", r.date, r.description, money(r.amount)),
@@ -2380,17 +2471,65 @@ impl ShopApp {
                             ui.label(&r.date);
                             ui.label(&r.description);
                             ui.label(RichText::new(money(r.amount)).strong());
-                            if r.matched.is_some() {
+                            if let Some(entry) = r.matched {
                                 badge(ui, "Matched");
+                                let reconciled = self.d.ops.reconciliations.iter().any(|reconciliation| {
+                                    !reconciliation.reversed
+                                        && reconciliation.account == r.account
+                                        && reconciliation.entries.contains(&entry)
+                                });
+                                if reconciled {
+                                    muted(ui, "Undo the active reconciliation before removing this match.");
+                                } else {
+                                    ui.add(
+                                        TextEdit::singleline(&mut self.work.memo)
+                                            .hint_text("Reason to unmatch")
+                                            .desired_width(150.),
+                                    );
+                                    if ui.button("Unmatch").clicked() {
+                                        let row = r.id;
+                                        let reason = self.work.memo.clone();
+                                        self.commit(|d| d.unmatch_bank(row, &reason));
+                                        if self.error.is_empty() {
+                                            self.work.memo.clear();
+                                        }
+                                    }
+                                }
                             } else if ui.button("Review / match").clicked() {
                                 self.work.bank_row = r.id;
-                                self.work.ledger_entry = self
+                                let matched_entries = self
+                                    .d
+                                    .ops
+                                    .bank_rows
+                                    .iter()
+                                    .filter_map(|row| row.matched)
+                                    .collect::<BTreeSet<_>>();
+                                let reconciled_entries = self
+                                    .d
+                                    .ops
+                                    .reconciliations
+                                    .iter()
+                                    .filter(|reconciliation| {
+                                        !reconciliation.reversed
+                                            && reconciliation.account == r.account
+                                    })
+                                    .flat_map(|reconciliation| reconciliation.entries.iter().copied())
+                                    .collect::<BTreeSet<_>>();
+                                let candidates = self
                                     .d
                                     .bank_entries(&r.account, "9999-12-31")
-                                    .iter()
-                                    .find(|e| e.3 == r.amount)
-                                    .map(|e| e.0)
-                                    .unwrap_or(usize::MAX);
+                                    .into_iter()
+                                    .filter(|entry| {
+                                        entry.3 == r.amount
+                                            && !matched_entries.contains(&entry.0)
+                                            && !reconciled_entries.contains(&entry.0)
+                                    })
+                                    .collect::<Vec<_>>();
+                                self.work.ledger_entry = if candidates.len() == 1 {
+                                    candidates[0].0
+                                } else {
+                                    usize::MAX
+                                };
                                 self.dialog = "bank_match".into()
                             }
                         });
@@ -2400,13 +2539,21 @@ impl ShopApp {
             }
             2 => self.reconciliation_form(ui),
             _ => {
-                for r in self.d.ops.reconciliations.iter().filter(|r| {
-                    r.account == self.work.account
-                        && crate::records::matches(
-                            &self.search,
-                            &format!("{} {} {}", r.date, money(r.opening), money(r.closing)),
-                        )
-                }) {
+                for r in self
+                    .d
+                    .ops
+                    .reconciliations
+                    .iter()
+                    .filter(|r| {
+                        r.account == self.work.account
+                            && crate::records::matches(
+                                &self.search,
+                                &format!("{} {} {}", r.date, money(r.opening), money(r.closing)),
+                            )
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+                {
                     card().show(ui, |ui| {
                         ui.label(format!(
                             "{} · opening {} · closing {} · {} cleared entries · difference $0.00",
@@ -2415,12 +2562,45 @@ impl ShopApp {
                             money(r.closing),
                             r.entries.len()
                         ));
+                        if r.reversed {
+                            badge(ui, "Reversed");
+                            muted(
+                                ui,
+                                &format!(
+                                    "Reversed {} · {}",
+                                    r.reversal_date, r.reversal_reason
+                                ),
+                            );
+                        } else {
+                            let has_later = self.d.ops.reconciliations.iter().any(|later| {
+                                !later.reversed
+                                    && later.account == r.account
+                                    && later.date > r.date
+                            });
+                            if has_later {
+                                muted(ui, "Reverse later reconciliations for this account first.");
+                            } else {
+                                ui.add(
+                                    TextEdit::singleline(&mut self.work.memo)
+                                        .hint_text("Reason to reverse")
+                                        .desired_width(220.),
+                                );
+                                if ui.button("Reverse reconciliation").clicked() {
+                                    let id = r.id;
+                                    let reason = self.work.memo.clone();
+                                    self.commit(|d| d.reverse_reconciliation(id, &reason));
+                                    if self.error.is_empty() {
+                                        self.work.memo.clear();
+                                    }
+                                }
+                            }
+                        }
                     });
                 }
             }
         }
     }
-    fn transfer_form(&mut self, ui: &mut Ui) {
+    pub(super) fn transfer_form(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 590.);
         ui.label("From");
         account_combo(ui, &self.d, &mut self.work.account, "transfer_from", true);
@@ -2450,7 +2630,7 @@ impl ShopApp {
             }
         }
     }
-    fn bank_match_form(&mut self, ui: &mut Ui) {
+    pub(super) fn bank_match_form(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 780.);
         let Some(r) = self
             .d
@@ -2473,12 +2653,60 @@ impl ShopApp {
             .d
             .bank_entries(&r.account, "9999-12-31")
             .into_iter()
-            .filter(|e| e.3 == r.amount)
+            .filter(|entry| {
+                let matched = self
+                    .d
+                    .ops
+                    .bank_rows
+                    .iter()
+                    .any(|row| row.id != r.id && row.matched == Some(entry.0));
+                let reconciled = self.d.ops.reconciliations.iter().any(|reconciliation| {
+                    !reconciliation.reversed
+                        && reconciliation.account == r.account
+                        && reconciliation.entries.contains(&entry.0)
+                });
+                entry.3 == r.amount && !matched && !reconciled
+            })
             .collect::<Vec<_>>();
-        for (n, date, memo, _) in entries {
-            ui.radio_value(&mut self.work.ledger_entry, n, format!("{date} · {memo}"));
+        let statement_date = NaiveDate::parse_from_str(&r.date, "%Y-%m-%d").ok();
+        let mut entries = entries;
+        entries.sort_by_key(|entry| {
+            statement_date
+                .and_then(|statement_date| {
+                    NaiveDate::parse_from_str(&entry.1, "%Y-%m-%d")
+                        .ok()
+                        .map(|entry_date| (entry_date - statement_date).num_days().abs())
+                })
+                .unwrap_or(i64::MAX)
+        });
+        if entries.is_empty() {
+            muted(ui, "No unmatched, unreconciled ledger entries with this amount. You can record a new non-tax transaction below.");
         }
-        if primary(ui, "Match selected entry").clicked() {
+        let selection_is_valid = entries
+            .iter()
+            .any(|entry| entry.0 == self.work.ledger_entry);
+        for (n, date, memo, _) in entries {
+            let distance = statement_date
+                .and_then(|statement_date| {
+                    NaiveDate::parse_from_str(&date, "%Y-%m-%d")
+                        .ok()
+                        .map(|entry_date| (entry_date - statement_date).num_days().abs())
+                })
+                .map(|days| format!(" · {days} days apart"))
+                .unwrap_or_default();
+            ui.radio_value(
+                &mut self.work.ledger_entry,
+                n,
+                format!("{date} · {memo}{distance}"),
+            );
+        }
+        if ui
+            .add_enabled(
+                selection_is_valid,
+                Button::new("Match selected entry").fill(GREEN),
+            )
+            .clicked()
+        {
             let entry = self.work.ledger_entry;
             self.commit(|d| d.match_bank(r.id, entry));
             if self.error.is_empty() {
@@ -2504,7 +2732,7 @@ impl ShopApp {
                 .ops
                 .reconciliations
                 .iter()
-                .filter(|r| r.account == self.work.account)
+                .filter(|r| r.account == self.work.account && !r.reversed)
                 .max_by(|a, b| a.date.cmp(&b.date))
             {
                 ui.label(format!(
@@ -2537,7 +2765,14 @@ impl ShopApp {
                         .ops
                         .reconciliations
                         .iter()
-                        .any(|r| r.account == self.work.account && r.entries.contains(&e.0))
+                        .any(|r| {
+                            !r.reversed && r.account == self.work.account
+                                && r.entries.contains(&e.0)
+                        })
+                        && crate::records::matches(
+                            &self.search,
+                            &format!("{} {} {}", e.1, e.2, money(e.3)),
+                        )
                 })
                 .collect::<Vec<_>>();
             let valid = entries.iter().map(|e| e.0).collect::<BTreeSet<_>>();
@@ -2638,7 +2873,7 @@ impl ShopApp {
             ui.add_space(8.);
         }
     }
-    fn interest_edit(&mut self, ui: &mut Ui) {
+    pub(super) fn interest_edit(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 550.);
         if self.work.action == "Edit proposed interest" {
             field(ui, "Proposed charge ($)", &mut self.work.amount);
@@ -3056,7 +3291,114 @@ impl ShopApp {
     pub(super) fn hst_report(&mut self, ui: &mut Ui) {
         let r = self.d.tax_summary(&self.from, &self.to);
         let (_, _, unclassified) = self.d.hst_activity(&self.from, &self.to);
-        card().show(ui,|ui|{ui.label(RichText::new("Ontario GST/HST working paper").size(22.).strong());muted(ui,"Regular method · sales tax when invoiced · eligible purchase ITCs · CAD");if unclassified>0{ui.colored_label(ORANGE,format!("{unclassified} manual HST posting(s) need classification; they are excluded from source-journal totals."));}for(label,value)in[("101 · Sales and other revenue",r.revenue),("103 · GST/HST collected or collectible",r.hst),("104 · Adjustments added",r.added),("105 · Total HST and adjustments",r.hst+r.added),("106 · Eligible input tax credits",r.itc),("107 · Adjustments deducted",r.deducted),("108 · ITCs and adjustments",r.itc+r.deducted),("109 · Net tax before other credits",r.net)]{report_row(ui,label,value,label.starts_with("109"));}field(ui,"110 · Instalments / annual filer payments ($)",&mut self.work.instalments);field(ui,"111 · Other eligible rebates ($)",&mut self.work.rebates);let net=r.net-cents(&self.work.instalments).unwrap_or(0)-cents(&self.work.rebates).unwrap_or(0);report_row(ui,if net>=0{"115 · Estimated payment due"}else{"114 · Estimated refund"},net.abs(),true);ui.horizontal_wrapped(|ui|{if ui.button("Record tax adjustment").clicked(){self.work.amount.clear();self.work.memo.clear();self.work.date=today();self.dialog="tax_adjust".into()}if ui.button("Record remittance").clicked(){self.open_money("HST remittance",0,0,net.max(0));}if ui.button("Record refund received").clicked(){self.open_money("HST refund",0,0,(-net).max(0));}if primary(ui,"Save reviewed return snapshot").clicked(){let mut r=r.clone();let inst=cents(&self.work.instalments);let rebates=cents(&self.work.rebates);self.commit(|d|{r.instalments=inst?;r.rebates=rebates?;if r.instalments<0||r.rebates<0{return Err("Credits cannot be negative".into())}d.save_tax_return(r)});}});ui.label("Check adjustments, rebates, instalments and ITC support with your accountant. Save a snapshot after review; file the return through CRA.");ui.hyperlink_to("CRA return instructions","https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/gst-hst-businesses/calculate-prepare-report/instructions-preparing-return.html");});
+        card().show(ui, |ui| {
+            ui.label(RichText::new("Ontario GST/HST working paper").size(22.).strong());
+            muted(ui, "Regular method · sales tax when invoiced · eligible purchase ITCs · CAD");
+            if unclassified > 0 {
+                ui.colored_label(
+                    ORANGE,
+                    format!(
+                        "{unclassified} manual HST posting(s) need classification; they are excluded from source-journal totals."
+                    ),
+                );
+            }
+            for (label, value) in [
+                ("101 · Sales and other revenue", r.revenue),
+                ("103 · GST/HST collected or collectible", r.hst),
+                ("104 · Adjustments added", r.added),
+                ("105 · Total HST and adjustments", r.hst + r.added),
+                ("106 · Eligible input tax credits", r.itc),
+                ("107 · Adjustments deducted", r.deducted),
+                ("108 · ITCs and adjustments", r.itc + r.deducted),
+                ("109 · Net tax before other credits", r.net),
+            ] {
+                report_row(ui, label, value, label.starts_with("109"));
+            }
+            field(
+                ui,
+                "110 · Instalments / annual filer payments ($)",
+                &mut self.work.instalments,
+            );
+            field(ui, "111 · Other eligible rebates ($)", &mut self.work.rebates);
+            let net = r.net
+                - cents(&self.work.instalments).unwrap_or(0)
+                - cents(&self.work.rebates).unwrap_or(0);
+            report_row(
+                ui,
+                if net >= 0 {
+                    "115 · Estimated payment due"
+                } else {
+                    "114 · Estimated refund"
+                },
+                net.abs(),
+                true,
+            );
+            if let Some(original_id) = self.work.tax_amends {
+                field(
+                    ui,
+                    "Reason for amendment (required)",
+                    &mut self.work.tax_amendment_reason,
+                );
+                ui.label("Amendment values are recalculated from the current books for this period. Review the figures and supporting adjustments before saving.");
+                if ui.button("Cancel amendment").clicked() {
+                    self.work.tax_amends = None;
+                    self.work.tax_amendment_reason.clear();
+                }
+                if ui.button("Save amended return snapshot").clicked() {
+                    let mut amended = r.clone();
+                    let inst = cents(&self.work.instalments);
+                    let rebates = cents(&self.work.rebates);
+                    let reason = self.work.tax_amendment_reason.clone();
+                    self.commit(|data| {
+                        amended.instalments = inst?;
+                        amended.rebates = rebates?;
+                        amended.amends = Some(original_id);
+                        amended.amendment_reason = reason;
+                        if amended.instalments < 0 || amended.rebates < 0 {
+                            return Err("Credits cannot be negative".into());
+                        }
+                        data.save_tax_return(amended)
+                    });
+                    if self.error.is_empty() {
+                        self.work.tax_amends = None;
+                        self.work.tax_amendment_reason.clear();
+                    }
+                }
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Record tax adjustment").clicked() {
+                        self.work.amount.clear();
+                        self.work.memo.clear();
+                        self.work.date = today();
+                        self.dialog = "tax_adjust".into()
+                    }
+                    if ui.button("Record remittance").clicked() {
+                        self.open_money("HST remittance", 0, 0, net.max(0));
+                    }
+                    if ui.button("Record refund received").clicked() {
+                        self.open_money("HST refund", 0, 0, (-net).max(0));
+                    }
+                    if primary(ui, "Save reviewed return snapshot").clicked() {
+                        let mut snapshot = r.clone();
+                        let inst = cents(&self.work.instalments);
+                        let rebates = cents(&self.work.rebates);
+                        self.commit(|data| {
+                            snapshot.instalments = inst?;
+                            snapshot.rebates = rebates?;
+                            if snapshot.instalments < 0 || snapshot.rebates < 0 {
+                                return Err("Credits cannot be negative".into());
+                            }
+                            data.save_tax_return(snapshot)
+                        });
+                    }
+                });
+            }
+            ui.label("Check adjustments, rebates, instalments and ITC support with your accountant. Saved snapshots are working papers, not filed returns; file through CRA.");
+            ui.hyperlink_to(
+                "CRA return instructions",
+                "https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/gst-hst-businesses/calculate-prepare-report/instructions-preparing-return.html",
+            );
+        });
         ui.add_space(12.);
         CollapsingHeader::new("Supporting sales and purchase journal entries").show(ui, |ui| {
             for e in self
@@ -3081,17 +3423,40 @@ impl ShopApp {
                 }
             }
         });
-        for old in &self.d.ops.tax_returns {
-            ui.label(format!(
-                "Saved return {} to {} · net {} · saved {}",
-                old.from,
-                old.to,
-                money(old.net),
-                old.filed_date
-            ));
+        for old in self.d.ops.tax_returns.clone() {
+            let superseded = self
+                .d
+                .ops
+                .tax_returns
+                .iter()
+                .any(|candidate| candidate.amends == Some(old.id));
+            ui.horizontal(|ui| {
+                ui.label(format!(
+                    "Saved snapshot {} to {} · net {} · saved {} · {}",
+                    old.from,
+                    old.to,
+                    money(old.net),
+                    old.filed_date,
+                    if superseded { "superseded" } else { "not filed" }
+                ));
+                if let Some(original_id) = old.amends {
+                    ui.label(format!(
+                        "Amends snapshot {original_id} · {}",
+                        old.amendment_reason
+                    ));
+                } else if !superseded && ui.button("Amend").clicked() {
+                    self.from = old.from.clone();
+                    self.to = old.to.clone();
+                    self.work.instalments =
+                        format!("{:.2}", old.instalments as f64 / 100.);
+                    self.work.rebates = format!("{:.2}", old.rebates as f64 / 100.);
+                    self.work.tax_amends = Some(old.id);
+                    self.work.tax_amendment_reason.clear();
+                }
+            });
         }
     }
-    fn tax_adjust_form(&mut self, ui: &mut Ui) {
+    pub(super) fn tax_adjust_form(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 600.);
         ComboBox::from_id_salt("taxline")
             .selected_text(&self.work.tax_line)
@@ -3122,24 +3487,240 @@ impl ShopApp {
         }
     }
     fn import_recovery(&mut self, ui: &mut Ui) {
-        card().show(ui,|ui|{ui.label(RichText::new("CSV imports & QuickBooks migration").size(21.).strong());ui.label("Preview every import before committing. Historical invoices remain read-only and never post into the new books; opening balances are imported separately at your cutoff.");ComboBox::from_id_salt("import_kind").selected_text(&self.work.import_kind).show_ui(ui,|ui|{for kind in["Customers","Items","Accounts","Historical invoices","Opening receivables","Opening payables","Payments","Bank transactions"]{if ui.selectable_value(&mut self.work.import_kind,kind.into(),kind).changed(){self.work.preview=None;self.work.confirmed_import=false;}}});ui.horizontal(|ui|{ui.add(TextEdit::singleline(&mut self.work.import_path).hint_text("CSV file path").desired_width(450.));if ui.button("Choose CSV…").clicked(){match file_picker(false,"Choose QuickBooks or bank CSV"){Ok(Some(p))=>self.work.import_path=p.to_string_lossy().into(),Ok(None)=>{},Err(e)=>self.error=e}}if ui.button("Load columns").clicked(){match std::fs::read_to_string(&self.work.import_path).map_err(|e|e.to_string()).and_then(|t|importer::parse_csv(&t)){Ok(table)=>{self.work.mapping=importer::suggested(&table);self.work.table=Some(table);self.work.preview=None;self.work.confirmed_import=false;self.error.clear()},Err(e)=>self.error=e}}});field(ui,"New books start / cutoff date",&mut self.work.import_cutoff);ComboBox::from_id_salt("date_format").selected_text(&self.work.date_format).show_ui(ui,|ui|{for(fmt,label)in[("%Y-%m-%d","YYYY-MM-DD"),("%m/%d/%Y","MM/DD/YYYY"),("%d/%m/%Y","DD/MM/YYYY")]{ui.selectable_value(&mut self.work.date_format,fmt.into(),label);}});account_combo(ui,&self.d,&mut self.work.account,"import_bank",true);if let Some(table)=self.work.table.clone(){ui.label(format!("{} rows loaded. Map only columns whose meaning you have checked.",table.rows.len()));CollapsingHeader::new("Column mapping").default_open(true).show(ui,|ui|{Grid::new("import_mapping").num_columns(2).spacing([20.,8.]).show(ui,|ui|{for key in["name","email","phone","address","vehicle","vin","plate","mileage","number","date","due","net","tax","total","balance","memo","price","cost","category","account","method","debit","credit"]{ui.label(key_label(key));let mut selected=self.work.mapping.get(key).copied().unwrap_or(usize::MAX);ComboBox::from_id_salt(key).width(290.).selected_text(table.headers.get(selected).map(|s|s.as_str()).unwrap_or("Not mapped")).show_ui(ui,|ui|{ui.selectable_value(&mut selected,usize::MAX,"Not mapped");for(k,h)in table.headers.iter().enumerate(){ui.selectable_value(&mut selected,k,h);}});if selected==usize::MAX{self.work.mapping.remove(key);}else{self.work.mapping.insert(key.into(),selected);}ui.end_row();}});});CollapsingHeader::new("First five rows").show(ui,|ui|{for row in table.rows.iter().take(5){ui.label(row.join(" | "));}});ui.label("Historical-invoice imports expect one summary row per invoice. Vehicle details are taken only from mapped columns; uncertain memos stay intact and are flagged for confirmation.");if ui.button("Preview import").clicked(){let mut preview=self.d.clone();match importer::import_rows(&mut preview,&table,&self.work.mapping,&self.work.import_kind,&self.work.import_cutoff,&self.work.date_format,&self.work.account){Ok(result)=>{self.work.preview=Some(result);self.work.confirmed_import=false;self.error.clear()},Err(e)=>self.error=e}}if let Some(result)=self.work.preview.clone(){ui.label(RichText::new(format!("Preview: {} to add · {} duplicates skipped",result.added,result.skipped)).strong());for warning in result.warnings.iter().take(20){ui.colored_label(ORANGE,warning);}ui.checkbox(&mut self.work.confirmed_import,"I checked the mapping, cutoff, amounts, and any flagged vehicle details");if ui.add_enabled(self.work.confirmed_import,Button::new("Commit this import").fill(GREEN)).clicked(){let table=table.clone();let mapping=self.work.mapping.clone();let kind=self.work.import_kind.clone();let cutoff=self.work.import_cutoff.clone();let format=self.work.date_format.clone();let bank=self.work.account.clone();self.commit(|d|{importer::import_rows(d,&table,&mapping,&kind,&cutoff,&format,&bank)?;Ok(())});if self.error.is_empty(){self.work.preview=None;self.work.confirmed_import=false;self.notice="Import committed and logged".into()}}}}});
+        card().show(ui, |ui| {
+            ui.label(RichText::new("CSV imports & QuickBooks migration").size(21.).strong());
+            ui.label("Preview every import before committing. Historical invoices remain read-only and never post into the new books; opening balances are imported separately at your cutoff.");
+            ComboBox::from_id_salt("import_kind")
+                .selected_text(&self.work.import_kind)
+                .show_ui(ui, |ui| {
+                    for kind in [
+                        "Customers",
+                        "Items",
+                        "Accounts",
+                        "Historical invoices",
+                        "Opening receivables",
+                        "Opening payables",
+                        "Payments",
+                        "Bank transactions",
+                    ] {
+                        if ui
+                            .selectable_value(&mut self.work.import_kind, kind.into(), kind)
+                            .changed()
+                        {
+                            self.work.preview = None;
+                            self.work.confirmed_import = false;
+                        }
+                    }
+                });
+            ui.horizontal(|ui| {
+                ui.add(
+                    TextEdit::singleline(&mut self.work.import_path)
+                        .hint_text("CSV file path")
+                        .desired_width(450.),
+                );
+                if ui.button("Choose CSV…").clicked() {
+                    match file_picker(false, "Choose QuickBooks or bank CSV") {
+                        Ok(Some(path)) => self.work.import_path = path.to_string_lossy().into(),
+                        Ok(None) => {}
+                        Err(error) => self.error = error,
+                    }
+                }
+                if ui.button("Load columns").clicked() {
+                    match std::fs::read_to_string(&self.work.import_path)
+                        .map_err(|error| error.to_string())
+                        .and_then(|text| importer::parse_csv(&text))
+                    {
+                        Ok(table) => {
+                            self.work.mapping = importer::suggested(&table);
+                            self.work.table = Some(table);
+                            self.work.preview = None;
+                            self.work.confirmed_import = false;
+                            self.error.clear();
+                        }
+                        Err(error) => self.error = error,
+                    }
+                }
+            });
+            field(
+                ui,
+                "New books start / cutoff date",
+                &mut self.work.import_cutoff,
+            );
+            ComboBox::from_id_salt("date_format")
+                .selected_text(&self.work.date_format)
+                .show_ui(ui, |ui| {
+                    for (format, label) in [
+                        ("%Y-%m-%d", "YYYY-MM-DD"),
+                        ("%m/%d/%Y", "MM/DD/YYYY"),
+                        ("%d/%m/%Y", "DD/MM/YYYY"),
+                    ] {
+                        ui.selectable_value(&mut self.work.date_format, format.into(), label);
+                    }
+                });
+            account_combo(ui, &self.d, &mut self.work.account, "import_bank", true);
+            if let Some(table) = self.work.table.clone() {
+                ui.label(format!(
+                    "{} rows loaded. Map only columns whose meaning you have checked.",
+                    table.rows.len()
+                ));
+                CollapsingHeader::new("Column mapping")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        Grid::new("import_mapping")
+                            .num_columns(2)
+                            .spacing([20., 8.])
+                            .show(ui, |ui| {
+                                for key in [
+                                    "name", "email", "phone", "address", "vehicle", "vin",
+                                    "plate", "mileage", "number", "date", "due", "net", "tax",
+                                    "total", "balance", "memo", "price", "cost", "category",
+                                    "account", "method", "debit", "credit",
+                                ] {
+                                    ui.label(key_label(key));
+                                    let mut selected = self
+                                        .work
+                                        .mapping
+                                        .get(key)
+                                        .copied()
+                                        .unwrap_or(usize::MAX);
+                                    ComboBox::from_id_salt(key)
+                                        .width(290.)
+                                        .selected_text(
+                                            table
+                                                .headers
+                                                .get(selected)
+                                                .map(|header| header.as_str())
+                                                .unwrap_or("Not mapped"),
+                                        )
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut selected,
+                                                usize::MAX,
+                                                "Not mapped",
+                                            );
+                                            for (index, header) in table.headers.iter().enumerate()
+                                            {
+                                                ui.selectable_value(
+                                                    &mut selected,
+                                                    index,
+                                                    header,
+                                                );
+                                            }
+                                        });
+                                    if selected == usize::MAX {
+                                        self.work.mapping.remove(key);
+                                    } else {
+                                        self.work.mapping.insert(key.into(), selected);
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                CollapsingHeader::new("First five rows").show(ui, |ui| {
+                    for row in table.rows.iter().take(5) {
+                        ui.label(row.join(" | "));
+                    }
+                });
+                ui.label("Historical-invoice imports expect one summary row per invoice. Vehicle details are taken only from mapped columns; uncertain memos stay intact and are flagged for confirmation.");
+                if ui.button("Preview import").clicked() {
+                    match importer::preview_import_rows(
+                        &self.d,
+                        &table,
+                        &self.work.mapping,
+                        &self.work.import_kind,
+                        &self.work.import_cutoff,
+                        &self.work.date_format,
+                        &self.work.account,
+                    ) {
+                        Ok(result) => {
+                            self.work.preview = Some(result);
+                            self.work.confirmed_import = false;
+                            self.error.clear();
+                        }
+                        Err(error) => self.error = error,
+                    }
+                }
+                if let Some(result) = self.work.preview.clone() {
+                    ui.label(
+                        RichText::new(format!(
+                            "Preview: {} to add · {} duplicates skipped · {} rows with errors",
+                            result.added,
+                            result.skipped,
+                            result.row_errors.len()
+                        ))
+                        .strong(),
+                    );
+                    for row_error in &result.row_errors {
+                        ui.colored_label(ORANGE, row_error);
+                    }
+                    for warning in result.warnings.iter().take(20) {
+                        ui.colored_label(ORANGE, warning);
+                    }
+                    ui.checkbox(
+                        &mut self.work.confirmed_import,
+                        "I checked the mapping, cutoff, amounts, and any flagged vehicle details",
+                    );
+                    if ui
+                        .add_enabled(
+                            self.work.confirmed_import && result.row_errors.is_empty(),
+                            Button::new("Commit this import").fill(GREEN),
+                        )
+                        .clicked()
+                    {
+                        let table = table.clone();
+                        let mapping = self.work.mapping.clone();
+                        let kind = self.work.import_kind.clone();
+                        let cutoff = self.work.import_cutoff.clone();
+                        let format = self.work.date_format.clone();
+                        let bank = self.work.account.clone();
+                        self.commit(|data| {
+                            importer::import_rows(
+                                data, &table, &mapping, &kind, &cutoff, &format, &bank,
+                            )?;
+                            Ok(())
+                        });
+                        if self.error.is_empty() {
+                            self.work.preview = None;
+                            self.work.confirmed_import = false;
+                            self.notice = "Import committed and logged".into();
+                        }
+                    }
+                }
+            }
+        });
         ui.add_space(16.);
         card().show(ui,|ui|{ui.label(RichText::new("Backup & recovery").size(21.).strong());ui.horizontal_wrapped(|ui|{if ui.button("Create local backup with receipts").clicked(){if let Some(s)=&self.store{match s.backup(){Ok(p)=>self.notice=format!("Backup and local receipts saved: {}",p.display()),Err(e)=>self.error=e}}}if ui.button("Export complete accountant package").clicked(){let dir=self.output().join("accountant-package");match export_accountant(&self.d,&self.from,&self.to,&dir){Ok(_)=>self.notice=format!("Accountant package saved: {}",dir.display()),Err(e)=>self.error=e}}});ui.label("Backup encryption password (not stored in the company database)");ui.add(TextEdit::singleline(&mut self.work.backup_password).password(true).desired_width(360.));ui.horizontal(|ui|{if ui.button("Save backup password in keyring").clicked(){match keyring(&self.work.companies.active,"backup",Some(&self.work.backup_password)){Ok(_)=>self.notice="Backup password stored in the system keyring".into(),Err(e)=>self.error=e}}if ui.button("Create encrypted database backup").clicked(){if let Some(s)=&self.store{match s.backup().and_then(|p|{let dest=p.with_extension("sqlite.enc");encrypt_backup(&p,&dest,&self.work.backup_password,false)?;Ok(dest)}){Ok(p)=>self.notice=format!("Encrypted backup saved: {}",p.display()),Err(e)=>self.error=e}}}});field(ui,"Gmail sender",&mut self.d.ops.smtp_email);field(ui,"Monthly backup recipient",&mut self.d.ops.backup_recipient);ui.label("Google app password");ui.add(TextEdit::singleline(&mut self.work.smtp_password).password(true).desired_width(350.));if ui.button("Save Gmail app password in system keyring").clicked(){match keyring(&self.work.companies.active,"gmail",Some(&self.work.smtp_password)){Ok(_)=>self.notice="Gmail credential saved in the system keyring".into(),Err(e)=>self.error=e}}ui.add(DragValue::new(&mut self.d.ops.backup_day).range(1..=28).suffix(" day of each month"));ui.checkbox(&mut self.d.ops.backup_enabled,"Email an encrypted database backup monthly (requires saved keyring credentials)");ui.horizontal(|ui|{if ui.button("Save backup schedule").clicked(){let sender=self.d.ops.smtp_email.clone();let recipient=self.d.ops.backup_recipient.clone();let enabled=self.d.ops.backup_enabled;self.commit(|d|{if enabled&&(!sender.contains('@')||!recipient.contains('@')){return Err("Set sender and recipient before enabling monthly backup".into())}d.log("Monthly backup schedule updated");Ok(())});}if ui.button("Email encrypted backup now").clicked(){self.email_backup(None)}});ui.label("If the app is off on backup day, the backup runs the next time the company opens after that date. Receipt images remain in local backups, outside the emailed database.");ui.separator();field(ui,"Restore file (.sqlite or .enc)",&mut self.work.restore_path);if ui.button("Choose backup…").clicked(){match file_picker(false,"Choose a backup to restore"){Ok(Some(p))=>self.work.restore_path=p.to_string_lossy().into(),Ok(None)=>{},Err(e)=>self.error=e}}ui.checkbox(&mut self.work.restore_confirm,"Restore into a separate company file and keep my current company intact");if ui.add_enabled(self.work.restore_confirm,Button::new("Validate backup & restore as another company")).clicked(){self.restore_company();}});
         ui.add_space(16.);
         self.shared_access(ui);
     }
     fn email_backup(&mut self, period: Option<String>) {
-        let Some(s) = &self.store else { return };
+        self.error.clear();
+        let Some(s) = &self.store else {
+            self.error = "Database unavailable for backup.".into();
+            return;
+        };
         let from = self.d.ops.smtp_email.clone();
         let to = self.d.ops.backup_recipient.clone();
         let company = self.work.companies.active.clone();
         let password = if self.work.smtp_password.is_empty() {
-            keyring(&company, "gmail", None).unwrap_or_default()
+            match keyring(&company, "gmail", None) {
+                Ok(password) => password,
+                Err(error) => {
+                    self.error = format!("Could not retrieve the Gmail app password: {error}");
+                    return;
+                }
+            }
         } else {
             self.work.smtp_password.clone()
         };
         let secret = if self.work.backup_password.is_empty() {
-            keyring(&company, "backup", None).unwrap_or_default()
+            match keyring(&company, "backup", None) {
+                Ok(secret) => secret,
+                Err(error) => {
+                    self.error = format!("Could not retrieve the backup password: {error}");
+                    return;
+                }
+            }
         } else {
             self.work.backup_password.clone()
         };
@@ -3232,8 +3813,84 @@ impl ShopApp {
             Err(e) => self.error = e,
         }
     }
+    fn employee_settings(&mut self, ui: &mut Ui) {
+        card().show(ui, |ui| {
+            ui.label(RichText::new("Employees").size(21.).strong());
+            muted(
+                ui,
+                "Assign billed service hours to employees. This is reporting attribution, not time-clock or payroll tracking.",
+            );
+            ui.horizontal(|ui| {
+                ui.add(
+                    TextEdit::singleline(&mut self.work.new_employee)
+                        .hint_text("Employee name")
+                        .desired_width(260.),
+                );
+                if primary(ui, "Add employee").clicked() {
+                    self.add_employee();
+                }
+            });
+
+            let mut employees = self.d.ops.employees.clone();
+            employees.sort_by_key(|name| name.to_lowercase());
+            let mut remove = None;
+            for name in employees {
+                ui.horizontal(|ui| {
+                    ui.label(&name);
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(name.clone());
+                    }
+                });
+            }
+            if let Some(name) = remove {
+                self.remove_employee(&name);
+            }
+            if self.d.ops.employees.is_empty() {
+                muted(ui, "No employees yet. Add one to make it available on labor lines.");
+            }
+        });
+    }
+
+    fn add_employee(&mut self) {
+        self.error.clear();
+        let name = self.work.new_employee.trim().to_string();
+        if name.is_empty() {
+            self.error = "Enter an employee name".into();
+            return;
+        }
+        self.commit(|d| {
+            if d.ops
+                .employees
+                .iter()
+                .any(|employee| employee.eq_ignore_ascii_case(&name))
+            {
+                return Err("That employee is already in the list".into());
+            }
+            d.ops.employees.push(name.clone());
+            d.log(format!("Employee added · {name}"));
+            Ok(())
+        });
+        if self.error.is_empty() {
+            self.work.new_employee.clear();
+        }
+    }
+
+    fn remove_employee(&mut self, name: &str) {
+        let name = name.to_string();
+        self.commit(|d| {
+            let Some(index) = d.ops.employees.iter().position(|employee| employee == &name) else {
+                return Err("Employee is no longer in the list".into());
+            };
+            d.ops.employees.remove(index);
+            d.log(format!("Employee removed from active list · {name}"));
+            Ok(())
+        });
+    }
+
     pub(super) fn operational_settings(&mut self, ui: &mut Ui) {
         self.estimate_preferences(ui);
+        ui.add_space(18.);
+        self.employee_settings(ui);
         ui.add_space(18.);
         card().show(ui, |ui| {
             ui.label(
@@ -3317,7 +3974,7 @@ impl ShopApp {
                 }
             });
             ui.add(
-                DragValue::new(&mut self.d.ops.invoice_start)
+                DragValue::new(&mut self.settings_invoice_start)
                     .range(1..=99999999)
                     .prefix("First invoice number "),
             );
@@ -3327,8 +3984,10 @@ impl ShopApp {
             );
             if ui.button("Save operating defaults").clicked() {
                 let cash = self.settings.cash_round;
+                let invoice_start = self.settings_invoice_start;
                 self.commit(|d| {
                     d.settings.cash_round = cash;
+                    d.ops.invoice_start = invoice_start;
                     d.log("Operating defaults updated");
                     Ok(())
                 });
@@ -3357,8 +4016,203 @@ impl ShopApp {
             });
         });
         ui.add_space(18.);
-        card().show(ui,|ui|{ui.label(RichText::new("Chart of accounts & opening balances").size(21.).strong());field(ui,"New account name",&mut self.work.new_account);ComboBox::from_id_salt("account_kind").selected_text(&self.work.new_account_kind).show_ui(ui,|ui|{for k in["Asset","Contra asset","Liability","Equity","Revenue","Expense"]{ui.selectable_value(&mut self.work.new_account_kind,k.into(),k);}});ui.checkbox(&mut self.work.new_account_cash,"This is a cash / bank asset included in cash flow");if ui.button("Add account").clicked(){let a=Account{name:self.work.new_account.trim().into(),kind:self.work.new_account_kind.clone(),cash:self.work.new_account_cash,active:true};self.commit(|d|{if a.name.is_empty()||d.ops.accounts.iter().any(|x|x.name==a.name){return Err("Choose a unique account name".into())}if a.cash&&a.kind!="Asset"{return Err("Only cash/bank assets belong in cash flow".into())}d.ops.accounts.push(a);d.log("Account added to chart");Ok(())});}CollapsingHeader::new("All accounts and balances").show(ui,|ui|{for(a,k,n)in self.d.trial_balance("0000",&today()){ui.label(format!("{a} · {k} · {}",money(n)));}});ui.separator();muted(ui,"Set non-customer/vendor opening balances here. Import customer and supplier opening balances in Imports & recovery.");account_combo(ui,&self.d,&mut self.work.category,"opening_account",false);field(ui,"Signed opening balance ($): debit positive, credit negative",&mut self.work.amount);field(ui,"Opening date",&mut self.work.date);field(ui,"Opening balance reference",&mut self.work.memo);if ui.button("Post opening balance against opening equity").clicked(){let a=self.work.category.clone();let n=cents(&self.work.amount);let date=self.work.date.clone();let memo=self.work.memo.clone();self.commit(|d|d.opening_balance(&a,n?,&date,&memo));}});
+        card().show(ui, |ui| {
+            ui.label(RichText::new("Chart of accounts").size(21.).strong());
+            muted(ui, "Manage accounts and reporting classifications in the dedicated accounting workspace.");
+            if ui.button("Open chart of accounts").clicked() {
+                self.navigate_page(12);
+            }
+            ui.separator();
+            muted(ui, "Set non-customer/vendor opening balances here. Import customer and supplier opening balances in Imports & recovery.");
+            account_combo(ui, &self.d, &mut self.work.category, "opening_account", false);
+            field(ui, "Signed opening balance ($): debit positive, credit negative", &mut self.work.amount);
+            field(ui, "Opening date", &mut self.work.date);
+            field(ui, "Opening balance reference", &mut self.work.memo);
+            if ui.button("Post opening balance against opening equity").clicked() {
+                let account = self.work.category.clone();
+                let amount = cents(&self.work.amount);
+                let date = self.work.date.clone();
+                let memo = self.work.memo.clone();
+                self.commit(|data| data.opening_balance(&account, amount?, &date, &memo));
+            }
+        });
     }
+    pub(super) fn chart_of_accounts_editor(&mut self, ui: &mut Ui) {
+        card().show(ui, |ui| {
+            ui.label(RichText::new("Create account").size(19.).strong());
+            ui.horizontal_wrapped(|ui| {
+                field(ui, "Account name", &mut self.work.new_account);
+                ComboBox::from_id_salt("account_kind")
+                    .selected_text(&self.work.new_account_kind)
+                    .show_ui(ui, |ui| {
+                        for kind in ["Asset", "Contra asset", "Liability", "Equity", "Revenue", "Expense"] {
+                            ui.selectable_value(&mut self.work.new_account_kind, kind.into(), kind);
+                        }
+                    });
+            });
+            if self.work.new_account_kind == "Revenue" {
+                ComboBox::from_id_salt("new_account_sales_category")
+                    .selected_text(if self.work.new_account_category.is_empty() {
+                        "Unassigned"
+                    } else {
+                        self.work.new_account_category.as_str()
+                    })
+                    .show_ui(ui, |ui| {
+                        for (value, label) in [
+                            ("", "Unassigned"),
+                            ("All", "All sales (fallback)"),
+                            ("Labour", "Labour"),
+                            ("Parts", "Parts"),
+                            ("Fees", "Fees"),
+                        ] {
+                            ui.selectable_value(&mut self.work.new_account_category, value.into(), label);
+                        }
+                    });
+            }
+            ui.checkbox(&mut self.work.new_account_cash, "Cash / bank asset");
+            if primary(ui, "Add account").clicked() {
+                let classification = match self.work.new_account_kind.as_str() {
+                    "Revenue" => "Revenue",
+                    "Expense" => "SG&A",
+                    _ => "Other",
+                };
+                let account = Account {
+                    name: self.work.new_account.trim().into(),
+                    kind: self.work.new_account_kind.clone(),
+                    cash: self.work.new_account_cash,
+                    active: true,
+                    reporting_class: classification.into(),
+                    sales_category: if self.work.new_account_kind == "Revenue" {
+                        self.work.new_account_category.clone()
+                    } else {
+                        String::new()
+                    },
+                };
+                self.commit(|data| {
+                    if account.name.is_empty()
+                        || data.ops.accounts.iter().any(|existing| existing.name == account.name)
+                    {
+                        return Err("Choose a unique account name".into());
+                    }
+                    if account.cash && account.kind != "Asset" {
+                        return Err("Only cash/bank assets belong in cash flow".into());
+                    }
+                    if account.kind == "Revenue"
+                        && account.active
+                        && !account.sales_category.is_empty()
+                        && data.ops.accounts.iter().any(|existing| {
+                            existing.kind == "Revenue"
+                                && existing.active
+                                && existing.sales_category == account.sales_category
+                        })
+                    {
+                        return Err("Only one active revenue account can own each invoice category".into());
+                    }
+                    data.ops.accounts.push(account);
+                    data.log("Account added to chart");
+                    Ok(())
+                });
+                if self.error.is_empty() {
+                    self.work.new_account.clear();
+                    self.work.new_account_category.clear();
+                }
+            }
+        });
+        CollapsingHeader::new("Current account balances").show(ui, |ui| {
+            for (name, kind, amount) in self.d.trial_balance("0000", &today()) {
+                ui.label(format!("{name} · {kind} · {}", money(amount)));
+            }
+        });
+        card().show(ui, |ui| {
+            ui.label(RichText::new("Accounts").size(19.).strong());
+            let account_filter = self.search.clone();
+            for (index, mut account) in self.d.ops.accounts.clone().into_iter().enumerate()
+                .filter(|(_, account)| text_matches(&account_filter, &account.name))
+            {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(TextEdit::singleline(&mut account.name).desired_width(170.));
+                    ComboBox::from_id_salt(("account_kind_page", index))
+                        .selected_text(&account.kind)
+                        .show_ui(ui, |ui| {
+                            for kind in ["Asset", "Contra asset", "Liability", "Equity", "Revenue", "Expense"] {
+                                ui.selectable_value(&mut account.kind, kind.into(), kind);
+                            }
+                        });
+                    ComboBox::from_id_salt(("account_class_page", index))
+                        .selected_text(account.reporting_class())
+                        .show_ui(ui, |ui| {
+                            for class in ["Revenue", "COGS", "SG&A", "Other"] {
+                                ui.selectable_value(&mut account.reporting_class, class.into(), class);
+                            }
+                        });
+                    if account.kind == "Revenue" {
+                        ComboBox::from_id_salt(("account_sales_page", index))
+                            .selected_text(if account.sales_category.is_empty() { "Unassigned" } else { &account.sales_category })
+                            .show_ui(ui, |ui| {
+                                for (value, label) in [
+                                    ("", "Unassigned"),
+                                    ("All", "All sales (fallback)"),
+                                    ("Labour", "Labour"),
+                                    ("Parts", "Parts"),
+                                    ("Fees", "Fees"),
+                                ] {
+                                    ui.selectable_value(&mut account.sales_category, value.into(), label);
+                                }
+                            });
+                    }
+                    ui.checkbox(&mut account.active, "Active");
+                    ui.checkbox(&mut account.cash, "Cash");
+                    if ui.small_button("Save").clicked() {
+                        let old_name = self.d.ops.accounts[index].name.clone();
+                        account.name = account.name.trim().to_string();
+                        let result = if account.name.is_empty() {
+                            Err("Account name cannot be empty".to_string())
+                        } else if self.d.ops.accounts.iter().enumerate().any(|(i, other)| i != index && other.name == account.name) {
+                            Err("Choose a unique account name".to_string())
+                        } else if account.cash && account.kind != "Asset" {
+                            Err("Only assets can be cash or bank accounts".to_string())
+                        } else if account.kind == "Revenue"
+                            && account.active
+                            && !account.sales_category.is_empty()
+                            && self.d.ops.accounts.iter().enumerate().any(|(i, other)| {
+                                i != index && other.kind == "Revenue" && other.active && other.sales_category == account.sales_category
+                            })
+                        {
+                            Err("Only one active revenue account can own each invoice category".to_string())
+                        } else {
+                            if account.kind != "Revenue" {
+                                account.sales_category.clear();
+                            }
+                            Ok(account)
+                        };
+                        match result {
+                            Ok(updated) => {
+                                let new_name = updated.name.clone();
+                                self.commit(|data| {
+                                    data.rename_account(&old_name, &new_name)?;
+                                    data.ops.accounts[index] = updated;
+                                    data.log("Chart of accounts updated");
+                                    Ok(())
+                                });
+                                if self.error.is_empty() {
+                                    if self.work.account == old_name {
+                                        self.work.account = new_name.clone();
+                                    }
+                                    if self.work.category == old_name {
+                                        self.work.category = new_name;
+                                    }
+                                }
+                            }
+                            Err(error) => self.error = error,
+                        }
+                    }
+                });
+                ui.separator();
+            }
+            muted(ui, "Revenue-category mappings route new invoice lines. Existing posted invoices retain their original allocations.");
+        });
+    }
+
     fn shared_access(&mut self, ui: &mut Ui) {
         card().show(ui,|ui|{ui.label(RichText::new("Private network companion").size(21.).strong());ui.label("Open invoices, PDFs, customer vehicles, and balances on another shop computer or phone. This companion is read-only; transaction entry stays in the desktop app. The access link is private and changes when sharing restarts.");ui.add(DragValue::new(&mut self.work.share_port).range(1024..=65535).prefix("Local port "));if self.work.share.is_none(){if primary(ui,"Start private local companion").clicked(){match SharedViewer::start(self.d.clone(),self.work.share_port,self.output()){Ok(s)=>self.work.share=Some(s),Err(e)=>self.error=e}}}else{let s=self.work.share.as_ref().unwrap();let url=format!("http://{}:{}/?key={}",local_address(),s.port,s.token);ui.horizontal(|ui|{ui.add(TextEdit::singleline(&mut url.clone()).desired_width(650.));if ui.button("Copy link").clicked(){ui.ctx().copy_text(url.clone());}});if ui.button("Stop sharing").clicked(){self.work.share=None;}}});
     }
@@ -3455,6 +4309,38 @@ impl ShopApp {
         }
         true
     }
+
+    pub(super) fn operation_full_page(&mut self, ui: &mut Ui) {
+        let mode = self.dialog.clone();
+        self.popup_width(ui, 760.);
+        match mode.as_str() {
+            "companies" => self.company_controls(ui),
+            "print" => self.print_form(ui),
+            "email" => self.email_form(ui),
+            "statement" => self.statement_form(ui),
+            "money" => self.money_form(ui),
+            "recurring" => self.recurring_form(ui),
+            "asset" => self.asset_form(ui),
+            "transfer" => self.transfer_form(ui),
+            "bank_match" => self.bank_match_form(ui),
+            "interest_edit" => self.interest_edit(ui),
+            "tax_adjust" => self.tax_adjust_form(ui),
+            _ => {}
+        }
+        if !self.d.settings.lock_date.is_empty() {
+            ui.checkbox(&mut self.unlock, "Allow an entry in a closed period (audited)");
+        }
+        if !self.work.busy.is_empty() {
+            ui.spinner();
+            ui.label(&self.work.busy);
+        }
+        if !self.error.is_empty() {
+            ui.colored_label(Color32::from_rgb(175, 65, 42), &self.error);
+        }
+        if !self.notice.is_empty() {
+            muted(ui, &self.notice);
+        }
+    }
 }
 fn safe_filename(s: &str) -> String {
     s.chars()
@@ -3471,7 +4357,11 @@ fn safe_filename(s: &str) -> String {
 fn customer_combo(ui: &mut Ui, d: &Data, value: &mut u64, id: &str) {
     ComboBox::from_id_salt(id)
         .width(380.)
-        .selected_text(d.customer(*value))
+        .selected_text(if *value == 0 {
+            "Choose customer".to_string()
+        } else {
+            d.customer(*value)
+        })
         .show_ui(ui, |ui| {
             for c in &d.customers {
                 ui.selectable_value(value, c.id, &c.name);
@@ -3592,6 +4482,7 @@ impl ShopApp {
                                 taxable: true,
                                 hours: "0".into(),
                                 employee: String::new(),
+                                billed_hours_override: false,
                             });
                         }
                         _ => self.error = "Enter a valid cost and markup".into(),
@@ -3697,6 +4588,15 @@ mod tests {
         });
         assert_eq!(app.d.invoices.len(), count);
         assert!(app.error.contains("archived"));
+    }
+    #[test]
+    fn emailing_backup_reports_when_database_is_unavailable() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+
+        app.email_backup(None);
+
+        assert_eq!(app.error, "Database unavailable for backup.");
     }
 }
 #[cfg(test)]

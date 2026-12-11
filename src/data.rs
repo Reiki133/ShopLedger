@@ -282,7 +282,9 @@ impl Data {
         if splits.iter().map(|s| s.1).sum::<i64>() != 0 {
             return Err("Journal entry must balance".into());
         }
-        let journal = if splits.iter().any(|s| s.0 == "Service revenue") {
+        let journal = if splits.iter().any(|(name, _)| {
+            self.ops.accounts.iter().any(|account| account.kind == "Revenue" && account.name == *name)
+        }) {
             "Sales"
         } else if reference.starts_with("EXP") && !memo.starts_with("Bill paid") {
             "Purchases"
@@ -327,6 +329,13 @@ impl Data {
                 .iter()
                 .filter(|a| a.invoice == id)
                 .map(|a| a.amount)
+                .sum::<i64>()
+            - self
+                .ops
+                .deposits
+                .iter()
+                .filter(|deposit| deposit.correction_invoice == Some(id))
+                .map(|deposit| deposit.amount)
                 .sum::<i64>()
     }
     pub fn balance(&self, i: &Invoice) -> i64 {
@@ -389,15 +398,18 @@ impl Data {
         }
         i.id = self.id();
         if i.status == "Posted" {
+            let mut splits = vec![("Accounts receivable".into(), i.total())];
+            splits.extend(
+                self.invoice_revenue_splits(&i)?
+                    .into_iter()
+                    .map(|(account, amount)| (account, -amount)),
+            );
+            splits.push(("HST payable".into(), -i.hst()));
             self.post(
                 &i.date,
                 &i.number,
                 &format!("Invoice · {}", self.customer(i.customer)),
-                vec![
-                    ("Accounts receivable".into(), i.total()),
-                    ("Service revenue".into(), -i.subtotal()),
-                    ("HST payable".into(), -i.hst()),
-                ],
+                splits,
             )?;
         }
         if let Some(v) = self
@@ -485,15 +497,18 @@ impl Data {
             return Err("Already voided".into());
         }
         if i.status == "Posted" {
+            let mut splits = vec![("Accounts receivable".into(), -i.total())];
+            splits.extend(
+                self.posted_invoice_revenue_splits(&i)?
+                    .into_iter()
+                    .map(|(account, amount)| (account, amount)),
+            );
+            splits.push(("HST payable".into(), i.hst()));
             self.post(
                 &today(),
                 &i.number,
                 &format!("Reversal · {reason}"),
-                vec![
-                    ("Accounts receivable".into(), -i.total()),
-                    ("Service revenue".into(), i.subtotal()),
-                    ("HST payable".into(), i.hst()),
-                ],
+                splits,
             )?;
         }
         self.invoices
@@ -914,7 +929,9 @@ impl Store {
                 .map(|mut d| {
                     for e in &mut d.journal {
                         if e.journal.is_empty() {
-                            e.journal = if e.splits.iter().any(|s| s.0 == "Service revenue") {
+                            e.journal = if e.splits.iter().any(|(name, _)| {
+                                d.ops.accounts.iter().any(|account| account.kind == "Revenue" && account.name == *name)
+                            }) {
                                 "Sales"
                             } else if e.reference.starts_with("EXP")
                                 && !e.memo.starts_with("Bill paid")

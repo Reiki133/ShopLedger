@@ -9,6 +9,25 @@ pub struct Account {
     pub kind: String,
     pub cash: bool,
     pub active: bool,
+    #[serde(default)]
+    pub reporting_class: String,
+    #[serde(default)]
+    pub sales_category: String,
+}
+impl Account {
+    pub fn reporting_class(&self) -> &str {
+        if !self.reporting_class.is_empty() {
+            &self.reporting_class
+        } else if self.kind == "Revenue" {
+            "Revenue"
+        } else if self.kind == "Expense" && self.name == "Parts & supplies" {
+            "COGS"
+        } else if self.kind == "Expense" {
+            "SG&A"
+        } else {
+            "Other"
+        }
+    }
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Vendor {
@@ -68,6 +87,8 @@ pub struct Allocation {
 pub struct Deposit {
     #[serde(default)]
     pub kind: String,
+    #[serde(default)]
+    pub correction_invoice: Option<u64>,
     #[serde(default)]
     pub prepaid_hst: i64,
     #[serde(default)]
@@ -206,6 +227,12 @@ pub struct Reconciliation {
     pub opening: i64,
     pub closing: i64,
     pub entries: Vec<usize>,
+    #[serde(default)]
+    pub reversed: bool,
+    #[serde(default)]
+    pub reversal_reason: String,
+    #[serde(default)]
+    pub reversal_date: String,
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct TaxAdjustment {
@@ -229,6 +256,10 @@ pub struct TaxReturn {
     pub rebates: i64,
     pub net: i64,
     pub filed_date: String,
+    #[serde(default)]
+    pub amends: Option<u64>,
+    #[serde(default)]
+    pub amendment_reason: String,
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct PrintSnapshot {
@@ -257,6 +288,7 @@ pub struct Operations {
     pub allow_locked: bool,
     pub accounts: Vec<Account>,
     pub vendors: Vec<Vendor>,
+    pub employees: Vec<String>,
     pub payment_terms: Vec<PaymentTerms>,
     pub default_customer_terms_id: Option<u64>,
     pub default_vendor_terms_id: Option<u64>,
@@ -313,6 +345,7 @@ impl Default for Operations {
             allow_locked: false,
             accounts: standard_accounts(),
             vendors: vec![],
+            employees: vec![],
             payment_terms: default_payment_terms(),
             // Normalize maps the legacy numeric default into these selectors.
             default_customer_terms_id: None,
@@ -379,6 +412,34 @@ pub fn default_payment_terms() -> Vec<PaymentTerms> {
     })
     .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Operations;
+
+    #[test]
+    fn older_company_data_defaults_to_an_empty_employee_roster() {
+        let operations: Operations =
+            serde_json::from_str("{}").expect("default operations should deserialize");
+
+        assert!(operations.employees.is_empty());
+    }
+
+    #[test]
+    fn employee_roster_survives_serialization() {
+        let mut operations = Operations::default();
+        operations.employees = vec!["Ari".into(), "Riley".into()];
+
+        let saved = serde_json::to_string(&operations).expect("operations should serialize");
+        let loaded: Operations =
+            serde_json::from_str(&saved).expect("serialized operations should deserialize");
+
+        assert_eq!(
+            loaded.employees,
+            vec!["Ari".to_string(), "Riley".to_string()]
+        );
+    }
+}
 pub fn standard_accounts() -> Vec<Account> {
     let mut a = vec![];
     for (kind, names, cash) in [
@@ -444,11 +505,28 @@ pub fn standard_accounts() -> Vec<Account> {
         ),
     ] {
         for n in names {
+            let reporting_class = if kind == "Revenue" {
+                "Revenue".into()
+            } else if kind == "Expense" && n == "Parts & supplies" {
+                "COGS".into()
+            } else if kind == "Expense" {
+                "SG&A".into()
+            } else {
+                "Other".into()
+            };
+            let sales_category = match n {
+                "Parts revenue" => "Parts",
+                "Service revenue" => "All",
+                _ => "",
+            }
+            .into();
             a.push(Account {
                 name: n.into(),
                 kind: kind.into(),
                 cash,
                 active: true,
+                reporting_class,
+                sales_category,
             })
         }
     }
@@ -491,6 +569,164 @@ pub fn monthly_backup_due(last: &str, date: &str, scheduled_day: u32) -> Option<
     }
 }
 impl Data {
+    pub fn invoice_revenue_splits(&self, invoice: &Invoice) -> Result<Vec<(String, i64)>, String> {
+        let gross_total = invoice.lines.iter().map(|line| line.net() as i128).sum::<i128>();
+        if gross_total == 0 {
+            return Ok(Vec::new());
+        }
+        if invoice.discount < 0 || invoice.discount as i128 > gross_total {
+            return Err("Invoice discount exceeds its line total".into());
+        }
+        let mut splits = BTreeMap::<String, i64>::new();
+        let mut remaining_discount = invoice.discount as i128;
+        let last_positive = invoice.lines.iter().rposition(|line| line.net() > 0);
+        for (index, line) in invoice.lines.iter().enumerate() {
+            let gross = line.net() as i128;
+            if gross <= 0 {
+                continue;
+            }
+            let discount = if Some(index) == last_positive {
+                remaining_discount
+            } else {
+                gross * invoice.discount as i128 / gross_total
+            };
+            remaining_discount -= discount;
+            let net = gross - discount;
+            if net == 0 {
+                continue;
+            }
+            let account = self.invoice_revenue_account(&line.category)?;
+            *splits.entry(account).or_default() += i64::try_from(net)
+                .map_err(|_| "Invoice line exceeds the supported account total")?;
+        }
+        Ok(splits.into_iter().collect())
+    }
+
+    fn invoice_revenue_account(&self, category: &str) -> Result<String, String> {
+        let revenue_accounts = self.ops.accounts.iter()
+            .filter(|account| account.active && account.kind == "Revenue")
+            .collect::<Vec<_>>();
+        let exact = revenue_accounts.iter()
+            .filter(|account| account.sales_category == category)
+            .collect::<Vec<_>>();
+        if exact.len() == 1 {
+            return Ok(exact[0].name.clone());
+        }
+        if exact.len() > 1 {
+            return Err(format!("More than one revenue account is mapped to {category} invoice lines"));
+        }
+        let fallback = revenue_accounts.iter()
+            .filter(|account| account.sales_category == "All")
+            .collect::<Vec<_>>();
+        if fallback.len() == 1 {
+            return Ok(fallback[0].name.clone());
+        }
+        if fallback.len() > 1 {
+            return Err("Choose only one default revenue account for unmapped invoice lines".into());
+        }
+        if revenue_accounts.len() == 1 {
+            return Ok(revenue_accounts[0].name.clone());
+        }
+        Err(format!("Assign a revenue account to {category} invoice lines in the chart of accounts"))
+    }
+
+    pub fn posted_invoice_revenue_splits(&self, invoice: &Invoice) -> Result<Vec<(String, i64)>, String> {
+        if let Some(entry) = self.journal.iter().rev().find(|entry| {
+            entry.journal == "Sales"
+                && entry.reference == invoice.number
+                && (entry.memo.starts_with("Invoice ·") || entry.memo.starts_with("Corrected invoice"))
+        }) {
+            return Ok(entry.splits.iter()
+                .filter(|(name, amount)| *amount < 0 && self.ops.accounts.iter().any(|account| account.name == *name && account.kind == "Revenue"))
+                .map(|(name, amount)| (name.clone(), -*amount))
+                .collect());
+        }
+        self.invoice_revenue_splits(invoice)
+    }
+
+    pub fn allocate_invoice_revenue(&self, invoice: &Invoice, amount: i64) -> Result<Vec<(String, i64)>, String> {
+        if amount < 0 {
+            return Err("Revenue allocation cannot be negative".into());
+        }
+        let revenue = self.posted_invoice_revenue_splits(invoice)?;
+        let total = revenue.iter().map(|(_, value)| *value as i128).sum::<i128>();
+        if amount == 0 || total == 0 {
+            return Ok(Vec::new());
+        }
+        let mut remaining = amount;
+        let last = revenue.len().saturating_sub(1);
+        Ok(revenue.into_iter().enumerate().map(|(index, (account, value))| {
+            let allocated = if index == last {
+                remaining
+            } else {
+                ((amount as i128 * value as i128) / total) as i64
+            };
+            remaining -= allocated;
+            (account, allocated)
+        }).filter(|(_, value)| *value > 0).collect())
+    }
+
+    pub fn rename_account(&mut self, old_name: &str, new_name: &str) -> Result<(), String> {
+        let new_name = new_name.trim();
+        if new_name.is_empty() || self.ops.accounts.iter().any(|account| account.name == new_name && account.name != old_name) {
+            return Err("Choose a unique, non-empty account name".into());
+        }
+        if !self.ops.accounts.iter().any(|account| account.name == old_name) {
+            return Err("Account no longer exists".into());
+        }
+
+        for entry in &mut self.journal {
+            for (account, _) in &mut entry.splits {
+                if account == old_name {
+                    *account = new_name.to_string();
+                }
+            }
+        }
+        for line in &mut self.ops.purchase_lines {
+            if line.category == old_name {
+                line.category = new_name.to_string();
+            }
+        }
+        for expense in &mut self.expenses {
+            if expense.category == old_name {
+                expense.category = new_name.to_string();
+            }
+        }
+        for recurring in &mut self.ops.recurring {
+            if recurring.category == old_name {
+                recurring.category = new_name.to_string();
+            }
+        }
+        for deposit in &mut self.ops.deposits {
+            if deposit.account == old_name {
+                deposit.account = new_name.to_string();
+            }
+        }
+        for refund in &mut self.ops.refunds {
+            if refund.account == old_name {
+                refund.account = new_name.to_string();
+            }
+        }
+        for payment in &mut self.ops.bill_payments {
+            if payment.account == old_name {
+                payment.account = new_name.to_string();
+            }
+        }
+        for row in &mut self.ops.bank_rows {
+            if row.account == old_name {
+                row.account = new_name.to_string();
+            }
+        }
+        for reconciliation in &mut self.ops.reconciliations {
+            if reconciliation.account == old_name {
+                reconciliation.account = new_name.to_string();
+            }
+        }
+        if self.ops.bank == old_name {
+            self.ops.bank = new_name.to_string();
+        }
+        Ok(())
+    }
     pub fn normalize(&mut self) {
         for terms in default_payment_terms() {
             if !self
@@ -511,6 +747,15 @@ impl Data {
         for a in standard_accounts() {
             if !self.ops.accounts.iter().any(|x| x.name == a.name) {
                 self.ops.accounts.push(a)
+            }
+        }
+        for account in &mut self.ops.accounts {
+            if account.sales_category.is_empty() {
+                account.sales_category = match account.name.as_str() {
+                    "Parts revenue" => "Parts".into(),
+                    "Service revenue" => "All".into(),
+                    _ => String::new(),
+                };
             }
         }
         for e in &self.expenses {
@@ -720,6 +965,22 @@ impl Data {
             .accounts
             .iter()
             .filter(|a| a.kind == "Expense")
+            .map(|a| self.account(&a.name, f, t))
+            .sum()
+    }
+    pub fn cogs(&self, f: &str, t: &str) -> i64 {
+        self.ops
+            .accounts
+            .iter()
+            .filter(|a| a.active && a.reporting_class() == "COGS")
+            .map(|a| self.account(&a.name, f, t))
+            .sum()
+    }
+    pub fn sga(&self, f: &str, t: &str) -> i64 {
+        self.ops
+            .accounts
+            .iter()
+            .filter(|a| a.active && a.reporting_class() == "SG&A")
             .map(|a| self.account(&a.name, f, t))
             .sum()
     }
@@ -945,7 +1206,8 @@ impl Data {
         let apply = (net + hst).min(self.balance(&i));
         let residual = net + hst - apply;
         let id = self.id();
-        let mut splits = vec![("Service revenue".into(), net), ("HST payable".into(), hst)];
+        let mut splits = self.allocate_invoice_revenue(&i, net)?;
+        splits.push(("HST payable".into(), hst));
         if apply > 0 {
             splits.push(("Accounts receivable".into(), -apply))
         }
@@ -1007,6 +1269,7 @@ impl Data {
         )?;
         self.ops.deposits.push(Deposit {
             kind: "Deposit".into(),
+            correction_invoice: None,
             prepaid_hst: 0,
             prepaid_net: 0,
             id,
@@ -1279,9 +1542,7 @@ impl Data {
         correction_date: &str,
         reason: &str,
     ) -> Result<(), String> {
-        if reason.trim().is_empty() {
-            return Err("Enter a correction reason for the document audit trail".into());
-        }
+        let reason = reason.trim();
         valid_date(correction_date)?;
         let old = self
             .invoices
@@ -1292,8 +1553,26 @@ impl Data {
         if old.status != "Posted" || self.is_estimate(&old) || old.imported {
             return Err("Only a native posted invoice can be reopened for correction".into());
         }
-        if self.paid(id) != 0 || self.credit_applied(id) != 0 {
-            return Err("This invoice already has payments or credits. Use Credit / refund so its payment history stays intact".into());
+        let applied_funds = self.paid(id) + self.credit_applied(id);
+        if applied_funds > 0 && old.customer != revised.customer {
+            return Err(
+                "Keep the original customer when correcting an invoice with applied funds"
+                    .into(),
+            );
+        }
+        let prior_credits = self
+            .ops
+            .credits
+            .iter()
+            .filter(|credit| credit.invoice == id)
+            .fold((0, 0), |(net, hst), credit| {
+                (net + credit.net, hst + credit.hst)
+            });
+        if prior_credits.0 > revised.subtotal() || prior_credits.1 > revised.hst() {
+            return Err(
+                "The corrected invoice cannot be lower than credit notes already issued"
+                    .into(),
+            );
         }
         if !date_valid(&revised.date)
             || !date_valid(&revised.due)
@@ -1320,27 +1599,182 @@ impl Data {
         if serde_json::to_value(&old).ok() == serde_json::to_value(&revised).ok() {
             return Err("The corrected invoice has no changes".into());
         }
+        let original_revenue = self.posted_invoice_revenue_splits(&old)?;
+        let revised_revenue = self.invoice_revenue_splits(&revised)?;
         let mut staged = self.clone();
+        let mut reversal_splits = vec![("Accounts receivable".into(), -old.total())];
+        reversal_splits.extend(original_revenue);
+        reversal_splits.push(("HST payable".into(), old.hst()));
         staged.post(
             correction_date,
             &old.number,
-            &format!("Invoice correction reversal · {}", reason.trim()),
-            vec![
-                ("Accounts receivable".into(), -old.total()),
-                ("Service revenue".into(), old.subtotal()),
-                ("HST payable".into(), old.hst()),
-            ],
+            &if reason.is_empty() {
+                "Invoice correction reversal".to_string()
+            } else {
+                format!("Invoice correction reversal · {reason}")
+            },
+            reversal_splits,
         )?;
+        let mut corrected_splits = vec![("Accounts receivable".into(), revised.total())];
+        corrected_splits.extend(
+            revised_revenue
+                .into_iter()
+                .map(|(account, amount)| (account, -amount)),
+        );
+        corrected_splits.push(("HST payable".into(), -revised.hst()));
         staged.post(
             correction_date,
             &old.number,
-            &format!("Corrected invoice · {}", reason.trim()),
-            vec![
-                ("Accounts receivable".into(), revised.total()),
-                ("Service revenue".into(), -revised.subtotal()),
-                ("HST payable".into(), -revised.hst()),
-            ],
+            &if reason.is_empty() {
+                "Corrected invoice".to_string()
+            } else {
+                format!("Corrected invoice · {reason}")
+            },
+            corrected_splits,
         )?;
+        let mut excess = (staged.paid(id) + staged.credit_applied(id) - revised.total()).max(0);
+        let credit_sources = staged
+            .ops
+            .credit_allocations
+            .iter()
+            .filter(|allocation| allocation.invoice == id && allocation.amount > 0)
+            .map(|allocation| allocation.source)
+            .collect::<BTreeSet<_>>();
+        for source in credit_sources {
+            if excess == 0 {
+                break;
+            }
+            let applied = staged
+                .ops
+                .credit_allocations
+                .iter()
+                .filter(|allocation| allocation.invoice == id && allocation.source == source)
+                .map(|allocation| allocation.amount)
+                .sum::<i64>();
+            let release = excess.min(applied.max(0));
+            if release == 0 {
+                continue;
+            }
+            staged.source_post(
+                "General",
+                correction_date,
+                &old.number,
+                &format!("Release applied customer credit CR-{source}"),
+                vec![
+                    ("Accounts receivable".into(), release),
+                    ("Customer credits".into(), -release),
+                ],
+            )?;
+            staged.ops.credit_allocations.push(Allocation {
+                tax: 0,
+                source,
+                invoice: id,
+                amount: -release,
+                date: correction_date.into(),
+            });
+            excess -= release;
+        }
+        let deposit_sources = staged
+            .ops
+            .deposit_allocations
+            .iter()
+            .filter(|allocation| allocation.invoice == id && allocation.amount > 0)
+            .map(|allocation| allocation.source)
+            .collect::<BTreeSet<_>>();
+        for source in deposit_sources {
+            if excess == 0 {
+                break;
+            }
+            let allocations = staged
+                .ops
+                .deposit_allocations
+                .iter()
+                .filter(|allocation| allocation.invoice == id && allocation.source == source)
+                .cloned()
+                .collect::<Vec<_>>();
+            let applied = allocations.iter().map(|allocation| allocation.amount).sum::<i64>();
+            let used_tax = allocations.iter().map(|allocation| allocation.tax).sum::<i64>();
+            let original_amount = staged
+                .ops
+                .deposit_allocations
+                .iter()
+                .filter(|allocation| {
+                    allocation.invoice == id
+                        && allocation.source == source
+                        && allocation.amount > 0
+                })
+                .map(|allocation| allocation.amount)
+                .sum::<i64>();
+            let original_tax = staged
+                .ops
+                .deposit_allocations
+                .iter()
+                .filter(|allocation| {
+                    allocation.invoice == id
+                        && allocation.source == source
+                        && allocation.amount > 0
+                })
+                .map(|allocation| allocation.tax)
+                .sum::<i64>();
+            let release = excess.min(applied.max(0));
+            if release == 0 {
+                continue;
+            }
+            let released_before = original_amount - applied;
+            let released_after = released_before + release;
+            let tax_released_after = if original_amount > 0 {
+                (original_tax as i128 * released_after as i128
+                    + original_amount as i128 / 2)
+                    / original_amount as i128
+            } else {
+                0
+            } as i64;
+            let tax_release = (tax_released_after - (original_tax - used_tax)).max(0);
+            staged.source_post(
+                "General",
+                correction_date,
+                &old.number,
+                &format!("Release applied customer deposit DEP-{source}"),
+                vec![
+                    ("Accounts receivable".into(), release),
+                    ("Customer deposits".into(), -(release - tax_release)),
+                    ("HST payable".into(), -tax_release),
+                ],
+            )?;
+            staged.ops.deposit_allocations.push(Allocation {
+                tax: -tax_release,
+                source,
+                invoice: id,
+                amount: -release,
+                date: correction_date.into(),
+            });
+            excess -= release;
+        }
+        if excess > 0 {
+            let source = staged.id();
+            staged.source_post(
+                "General",
+                correction_date,
+                &old.number,
+                "Move invoice correction overpayment to customer deposit",
+                vec![
+                    ("Accounts receivable".into(), excess),
+                    ("Customer deposits".into(), -excess),
+                ],
+            )?;
+            staged.ops.deposits.push(Deposit {
+                kind: "Correction credit".into(),
+                correction_invoice: Some(id),
+                id: source,
+                customer: old.customer,
+                date: correction_date.into(),
+                amount: excess,
+                method: "Invoice correction".into(),
+                account: String::new(),
+                reference: old.number.clone(),
+                ..Default::default()
+            });
+        }
         *staged
             .invoices
             .iter_mut()
@@ -1351,12 +1785,12 @@ impl Data {
             .snapshots
             .retain(|snapshot| snapshot.invoice != id);
         staged.snapshot_invoice(id);
-        staged.record_invoice_event(&revised, "Corrected", reason.trim());
-        staged.log(format!(
-            "Invoice {} corrected · {}",
-            revised.number,
-            reason.trim()
-        ));
+        staged.record_invoice_event(&revised, "Corrected", reason);
+        staged.log(if reason.is_empty() {
+            format!("Invoice {} corrected", revised.number)
+        } else {
+            format!("Invoice {} corrected · {reason}", revised.number)
+        });
         *self = staged;
         Ok(())
     }
@@ -2142,6 +2576,9 @@ impl Data {
             .find(|r| r.id == row)
             .ok_or("Bank row not found")?
             .clone();
+        if r.matched.is_some() {
+            return Err("This bank transaction is already matched".into());
+        }
         let e = self.journal.get(entry).ok_or("Journal entry not found")?;
         let amount = e
             .splits
@@ -2160,6 +2597,18 @@ impl Data {
         {
             return Err("That ledger transaction is already matched".into());
         }
+        if self
+            .ops
+            .reconciliations
+            .iter()
+            .any(|reconciliation| {
+                !reconciliation.reversed
+                    && reconciliation.account == r.account
+                    && reconciliation.entries.contains(&entry)
+            })
+        {
+            return Err("That ledger transaction is already reconciled".into());
+        }
         self.ops
             .bank_rows
             .iter_mut()
@@ -2170,6 +2619,34 @@ impl Data {
             "Bank row {row} matched to ledger entry {}",
             entry + 1
         ));
+        Ok(())
+    }
+    pub fn unmatch_bank(&mut self, row: u64, reason: &str) -> Result<(), String> {
+        if reason.trim().is_empty() {
+            return Err("Enter a reason for removing this bank match".into());
+        }
+        let bank_row = self
+            .ops
+            .bank_rows
+            .iter()
+            .find(|candidate| candidate.id == row)
+            .ok_or("Bank row not found")?
+            .clone();
+        let entry = bank_row.matched.ok_or("This bank row is not matched")?;
+        if self.ops.reconciliations.iter().any(|reconciliation| {
+            !reconciliation.reversed
+                && reconciliation.account == bank_row.account
+                && reconciliation.entries.contains(&entry)
+        }) {
+            return Err("Undo the reconciliation before removing this bank match".into());
+        }
+        self.ops
+            .bank_rows
+            .iter_mut()
+            .find(|candidate| candidate.id == row)
+            .unwrap()
+            .matched = None;
+        self.log(format!("Bank row {row} unmatched · {}", reason.trim()));
         Ok(())
     }
     pub fn categorize_bank(&mut self, row: u64, category: &str) -> Result<(), String> {
@@ -2227,7 +2704,7 @@ impl Data {
             .ops
             .reconciliations
             .iter()
-            .filter(|r| r.account == account)
+            .filter(|r| r.account == account && !r.reversed)
             .max_by(|a, b| a.date.cmp(&b.date))
         {
             if date <= prev.date.as_str() || opening != prev.closing {
@@ -2241,7 +2718,7 @@ impl Data {
                 .ops
                 .reconciliations
                 .iter()
-                .any(|r| r.account == account && r.entries.contains(&n))
+                .any(|r| !r.reversed && r.account == account && r.entries.contains(&n))
             {
                 return Err("A selected transaction is already reconciled".into());
             }
@@ -2270,10 +2747,50 @@ impl Data {
             opening,
             closing,
             entries: unique.into_iter().collect(),
+            reversed: false,
+            reversal_reason: String::new(),
+            reversal_date: String::new(),
         });
         self.log(format!(
             "Reconciled {account} through {date} · {}",
             money(closing)
+        ));
+        Ok(())
+    }
+    pub fn reverse_reconciliation(&mut self, id: u64, reason: &str) -> Result<(), String> {
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err("Enter a reason for reversing this reconciliation".into());
+        }
+        let reconciliation = self
+            .ops
+            .reconciliations
+            .iter()
+            .find(|reconciliation| reconciliation.id == id)
+            .ok_or("Reconciliation not found")?
+            .clone();
+        if reconciliation.reversed {
+            return Err("This reconciliation has already been reversed".into());
+        }
+        if self.ops.reconciliations.iter().any(|later| {
+            !later.reversed
+                && later.account == reconciliation.account
+                && later.date > reconciliation.date
+        }) {
+            return Err("Reverse later reconciliations for this account first".into());
+        }
+        let current = self
+            .ops
+            .reconciliations
+            .iter_mut()
+            .find(|reconciliation| reconciliation.id == id)
+            .unwrap();
+        current.reversed = true;
+        current.reversal_reason = reason.into();
+        current.reversal_date = today();
+        self.log(format!(
+            "Reconciliation {} for {} through {} reversed · {reason}",
+            id, reconciliation.account, reconciliation.date
         ));
         Ok(())
     }
@@ -2411,19 +2928,51 @@ impl Data {
     pub fn save_tax_return(&mut self, mut r: TaxReturn) -> Result<(), String> {
         valid_date(&r.from)?;
         valid_date(&r.to)?;
-        if r.from > r.to
-            || self
+        if r.from > r.to {
+            return Err("The return period must start on or before its end date".into());
+        }
+        if let Some(original_id) = r.amends {
+            let original = self
                 .ops
                 .tax_returns
                 .iter()
-                .any(|old| old.from <= r.to && old.to >= r.from)
+                .find(|old| old.id == original_id)
+                .ok_or("Original return snapshot not found")?;
+            if original.from != r.from || original.to != r.to {
+                return Err("An amended return must keep the original reporting period".into());
+            }
+            if r.amendment_reason.trim().is_empty() {
+                return Err("Enter a reason for this return amendment".into());
+            }
+            if self
+                .ops
+                .tax_returns
+                .iter()
+                .any(|old| old.amends == Some(original_id))
+            {
+                return Err("Amend the latest saved version of this return".into());
+            }
+        } else if self
+            .ops
+            .tax_returns
+            .iter()
+            .any(|old| old.from <= r.to && old.to >= r.from)
         {
             return Err("This period overlaps an already saved return".into());
         }
         r.id = self.id();
         r.filed_date = today();
         r.net = r.hst + r.added - r.itc - r.deducted - r.instalments - r.rebates;
-        self.log(format!("HST return snapshot saved {} to {}", r.from, r.to));
+        if let Some(original_id) = r.amends {
+            self.log(format!(
+                "HST return snapshot amended from {original_id} · {} to {} · {}",
+                r.from,
+                r.to,
+                r.amendment_reason.trim()
+            ));
+        } else {
+            self.log(format!("HST return snapshot saved {} to {}", r.from, r.to));
+        }
         self.ops.tax_returns.push(r);
         Ok(())
     }

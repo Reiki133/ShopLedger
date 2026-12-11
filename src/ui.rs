@@ -30,6 +30,7 @@ struct EditLine {
     taxable: bool,
     hours: String,
     employee: String,
+    billed_hours_override: bool,
 }
 impl Default for EditLine {
     fn default() -> Self {
@@ -39,8 +40,9 @@ impl Default for EditLine {
             qty: 1,
             price: String::new(),
             taxable: true,
-            hours: "0".into(),
+            hours: "1.00".into(),
             employee: String::new(),
+            billed_hours_override: false,
         }
     }
 }
@@ -52,9 +54,10 @@ pub struct ShopApp {
     customer_tab: usize,
     settings_tab: usize,
     pending_workspace_close: bool,
+    pending_workspace_close_dialog: String,
     brand_preview: branding_ui::PreviewState,
     global_query: String,
-    page_queries: [String; 12],
+    page_queries: [String; 13],
     record: Option<crate::records::Target>,
     search_kind: String,
     brand: crate::branding::DocumentStyle,
@@ -95,6 +98,7 @@ pub struct ShopApp {
     reason: String,
     expense: Expense,
     settings: Settings,
+    settings_invoice_start: u64,
     item: Item,
     item_price: String,
     item_cost: String,
@@ -215,6 +219,7 @@ impl ShopApp {
         );
         d.normalize();
         let settings = d.settings.clone();
+        let settings_invoice_start = d.ops.invoice_start;
         let mut work = WorkState::default();
         work.companies = companies;
         work.account = d.ops.bank.clone();
@@ -227,6 +232,7 @@ impl ShopApp {
             customer_tab: 0,
             settings_tab: 0,
             pending_workspace_close: false,
+            pending_workspace_close_dialog: String::new(),
             brand_preview: Default::default(),
             global_query: String::new(),
             page_queries: Default::default(),
@@ -282,6 +288,7 @@ impl ShopApp {
                 voided: false,
             },
             settings,
+            settings_invoice_start,
             item: Item {
                 cost: 0,
                 name: String::new(),
@@ -357,6 +364,8 @@ impl ShopApp {
         self.work.edit_invoice = 0;
         self.work.invoice_number = String::new();
         self.work.save_draft = false;
+        self.pending_workspace_close = false;
+        self.pending_workspace_close_dialog.clear();
         self.invoice_customer = 0;
         self.invoice_vehicle = 0;
         self.mileage = String::new();
@@ -373,6 +382,8 @@ impl ShopApp {
         self.dialog = "invoice".into();
     }
     fn new_customer(&mut self) {
+        self.pending_workspace_close = false;
+        self.pending_workspace_close_dialog.clear();
         self.customer_tab = 0;
         self.customer = Customer::default();
         self.customer.vehicles.push(Vehicle::default());
@@ -380,6 +391,8 @@ impl ShopApp {
         self.error.clear();
     }
     fn new_expense(&mut self) {
+        self.pending_workspace_close = false;
+        self.pending_workspace_close_dialog.clear();
         self.expense = Expense {
             id: 0,
             vendor: String::new(),
@@ -843,6 +856,7 @@ impl ShopApp {
     }
     fn invoice_table(&mut self, ui: &mut Ui, recent: bool) {
         let mut selected = None;
+        let mut selected_record = None;
         let mut invoices = self
             .d
             .invoices
@@ -855,7 +869,12 @@ impl ShopApp {
                 }
             })
             .collect::<Vec<_>>();
-        invoices.sort_by(|a, b| b.date.cmp(&a.date).then(b.id.cmp(&a.id)));
+        invoices.sort_by(|a, b| match self.flow.invoice_sort {
+            1 => a.date.cmp(&b.date).then(a.id.cmp(&b.id)),
+            2 => self.d.balance(b).cmp(&self.d.balance(a)).then(b.date.cmp(&a.date)),
+            3 => self.d.customer(a.customer).cmp(&self.d.customer(b.customer)).then(b.date.cmp(&a.date)),
+            _ => b.date.cmp(&a.date).then(b.id.cmp(&a.id)),
+        });
         if recent {
             invoices.truncate(5)
         }
@@ -891,12 +910,13 @@ impl ShopApp {
             }
         });
         ui.separator();
+        let row_height = if self.flow.invoice_compact { 30. } else { 42. };
         for i in invoices {
             ui.push_id(i.id, |ui| {
                 ui.horizontal(|ui| {
-                    ui.allocate_ui(vec2(col[0] - 10., 42.), |ui| {
+                    ui.allocate_ui(vec2(col[0] - 10., row_height), |ui| {
                         ui.set_min_width(col[0] - 10.);
-                        ui.set_min_height(30.);
+                        ui.set_min_height(row_height);
                         if ui
                             .link(RichText::new(&i.number).color(GREEN).strong())
                             .clicked()
@@ -904,19 +924,23 @@ impl ShopApp {
                             selected = Some(i.id)
                         }
                     });
-                    ui.allocate_ui(vec2(col[1] - 10., 42.), |ui| {
+                    ui.allocate_ui(vec2(col[1] - 10., row_height), |ui| {
                         ui.set_min_width(col[1] - 10.);
-                        ui.set_min_height(30.);
-                        ui.label(RichText::new(self.d.customer(i.customer)).strong());
+                        ui.set_min_height(row_height);
+                        if ui.link(RichText::new(self.d.customer(i.customer)).strong()).clicked() {
+                            selected_record = Some(crate::records::Target::Customer(i.customer));
+                        }
                     });
-                    ui.allocate_ui(vec2(col[2] - 10., 42.), |ui| {
+                    ui.allocate_ui(vec2(col[2] - 10., row_height), |ui| {
                         ui.set_min_width(col[2] - 10.);
-                        ui.set_min_height(30.);
-                        ui.label(RichText::new(self.d.vehicle_name(i)).color(MUTED).size(13.));
+                        ui.set_min_height(row_height);
+                        if ui.link(RichText::new(self.d.vehicle_name(i)).color(MUTED).size(13.)).clicked() {
+                            selected_record = Some(crate::records::Target::Vehicle(i.customer, i.vehicle));
+                        }
                     });
-                    ui.allocate_ui(vec2(col[3] - 10., 42.), |ui| {
+                    ui.allocate_ui(vec2(col[3] - 10., row_height), |ui| {
                         ui.set_min_width(col[3] - 10.);
-                        ui.set_min_height(30.);
+                        ui.set_min_height(row_height);
                         let date = if !recent && self.flow.list_mode == 1 {
                             self.d.estimate_expiry(i)
                         } else {
@@ -924,14 +948,14 @@ impl ShopApp {
                         };
                         ui.label(RichText::new(short_date(&date)).color(MUTED).size(12.));
                     });
-                    ui.allocate_ui(vec2(col[4] - 10., 42.), |ui| {
+                    ui.allocate_ui(vec2(col[4] - 10., row_height), |ui| {
                         ui.set_min_width(col[4] - 10.);
-                        ui.set_min_height(30.);
+                        ui.set_min_height(row_height);
                         ui.label(RichText::new(money(i.total())).strong());
                     });
-                    ui.allocate_ui(vec2(col[5] - 10., 42.), |ui| {
+                    ui.allocate_ui(vec2(col[5] - 10., row_height), |ui| {
                         ui.set_min_width(col[5] - 10.);
-                        ui.set_min_height(30.);
+                        ui.set_min_height(row_height);
                         badge(ui, &self.d.status(i));
                         if let Some(link) = self.d.linked_invoice(i.id) {
                             if let Some(invoice) = self.d.invoices.iter().find(|x| x.id == link) {
@@ -951,7 +975,9 @@ impl ShopApp {
         if self.d.invoices.is_empty() {
             ui.label("Create your first invoice to start the books.");
         }
-        if let Some(id) = selected {
+        if let Some(target) = selected_record {
+            self.open_record(target, false);
+        } else if let Some(id) = selected {
             self.view_invoice(id)
         }
     }
@@ -987,31 +1013,61 @@ impl ShopApp {
             "Every customer. Every vehicle. The whole service story.",
             "+  New customer",
         );
-        let list = self
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Show");
+            for (index, label) in ["All customers", "Open balances", "With vehicles"]
+                .iter()
+                .enumerate()
+            {
+                ui.selectable_value(&mut self.flow.customer_filter_mode, index, *label);
+            }
+            ui.separator();
+            ui.label("Sort");
+            ComboBox::from_id_salt("customer_sort")
+                .selected_text(["Name A–Z", "Balance high", "Recent activity"][self.flow.customer_sort.min(2)])
+                .show_ui(ui, |ui| {
+                    for (index, label) in ["Name A–Z", "Balance high", "Recent activity"].iter().enumerate() {
+                        ui.selectable_value(&mut self.flow.customer_sort, index, *label);
+                    }
+                });
+            ui.checkbox(&mut self.flow.customer_compact, "Compact cards");
+        });
+        let mut list = self
             .d
             .customers
             .iter()
             .filter(|c| {
-                wild_match(
-                    &self.search,
-                    &format!(
-                        "{} {} {} {:?}",
-                        c.name,
-                        c.phone,
-                        c.email,
-                        c.vehicles
-                            .iter()
-                            .map(|v| format!("{} {} {}", v.name, v.vin, v.plate))
-                            .collect::<Vec<_>>()
-                    ),
-                )
+                (self.flow.customer_filter_mode != 1 || self.d.customer_due(c.id) > 0)
+                    && (self.flow.customer_filter_mode != 2 || !c.vehicles.is_empty())
+                    && wild_match(
+                        &self.search,
+                        &format!(
+                            "{} {} {} {:?}",
+                            c.name,
+                            c.phone,
+                            c.email,
+                            c.vehicles
+                                .iter()
+                                .map(|v| format!("{} {} {}", v.name, v.vin, v.plate))
+                                .collect::<Vec<_>>()
+                        ),
+                    )
             })
             .cloned()
             .collect::<Vec<_>>();
+        list.sort_by(|a, b| match self.flow.customer_sort {
+            1 => self.d.customer_due(b.id).cmp(&self.d.customer_due(a.id)).then(a.name.cmp(&b.name)),
+            2 => {
+                let last_date = |id| self.d.invoices.iter().filter(|invoice| invoice.customer == id)
+                    .map(|invoice| invoice.date.as_str()).max().unwrap_or("");
+                last_date(b.id).cmp(last_date(a.id)).then(a.name.cmp(&b.name))
+            }
+            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        });
         for chunk in list.chunks(2) {
             ui.columns(2, |cols| {
                 for (ui, c) in cols.iter_mut().zip(chunk) {
-                    card().show(ui, |ui| {
+                    card().inner_margin(if self.flow.customer_compact { 9 } else { 16 }).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             avatar(ui, &c.name, 42.);
@@ -1034,8 +1090,17 @@ impl ShopApp {
                             });
                         });
                         ui.add_space(10.);
-                        for v in &c.vehicles {
-                            ui.label(format!("◇  {}", v.name));
+                        let vehicle_limit = if self.flow.customer_compact { 2 } else { c.vehicles.len() };
+                        for (vehicle_index, v) in c.vehicles.iter().take(vehicle_limit).enumerate() {
+                            if ui.link(format!("◇  {}", v.name)).clicked() {
+                                self.open_record(
+                                    crate::records::Target::Vehicle(c.id, vehicle_index),
+                                    false,
+                                );
+                            }
+                            if c.vehicles.len() > vehicle_limit {
+                                muted(ui, &format!("+ {} more vehicles", c.vehicles.len() - vehicle_limit));
+                            }
                             ui.label(
                                 RichText::new(format!("     {}  ·  {} km", v.plate, v.mileage))
                                     .color(MUTED)
@@ -1085,13 +1150,13 @@ impl ShopApp {
                 ui.label("Tax included · editable on each invoice");
             });
             ui.add_space(10.);
-            ui.horizontal(|ui| {
-                for (n, p) in [
-                    ("Conventional oil change", "$60.00"),
-                    ("Synthetic oil change", "$95.00"),
-                    ("Tire mount & balance", "$90.40"),
-                ] {
-                    if !crate::records::matches(&self.search, &format!("{n} {p}")) {
+            ui.horizontal_wrapped(|ui| {
+                for package in self.d.ops.packages.clone() {
+                    let target = money(package.target);
+                    if !crate::records::matches(
+                        &self.search,
+                        &format!("{} {}", package.name, target),
+                    ) {
                         continue;
                     }
                     Frame::new()
@@ -1099,13 +1164,26 @@ impl ShopApp {
                         .corner_radius(6.)
                         .inner_margin(16)
                         .show(ui, |ui| {
-                            ui.label(RichText::new(n).strong());
-                            ui.label(RichText::new(p).size(22.).color(GREEN));
-                            if ui.small_button("Use on invoice  →").clicked() {
-                                self.new_invoice();
-                                self.package(n);
-                            }
+                            ui.label(RichText::new(&package.name).strong());
+                            ui.label(RichText::new(target).size(22.).color(GREEN));
+                            ui.horizontal(|ui| {
+                                if ui.small_button("Use on invoice  →").clicked() {
+                                    self.new_invoice();
+                                    self.package(&package.name);
+                                }
+                                if ui.small_button("Delete").clicked() {
+                                    let name = package.name.clone();
+                                    self.commit(|d| {
+                                        d.ops.packages.retain(|p| p.name != name);
+                                        d.log(format!("Service package deleted · {name}"));
+                                        Ok(())
+                                    });
+                                }
+                            });
                         });
+                }
+                if self.d.ops.packages.is_empty() {
+                    muted(ui, "No service packages yet.");
                 }
             });
         });
@@ -1181,6 +1259,7 @@ impl ShopApp {
                     taxable: l.taxable,
                     hours: format!("{:.2}", l.hours as f64 / 100.),
                     employee: l.employee,
+                    billed_hours_override: true,
                 }));
             return;
         }
@@ -1197,6 +1276,7 @@ impl ShopApp {
                     hours: "0.50".into(),
                     employee: String::new(),
                     taxable: true,
+                    billed_hours_override: true,
                 });
                 self.lines.push(EditLine {
                     desc: if n.starts_with("Conventional") {
@@ -1216,6 +1296,7 @@ impl ShopApp {
                     hours: "0".into(),
                     employee: String::new(),
                     taxable: true,
+                    billed_hours_override: false,
                 });
             }
             _ => self.lines.push(EditLine {
@@ -1226,6 +1307,7 @@ impl ShopApp {
                 hours: "1.00".into(),
                 employee: String::new(),
                 taxable: true,
+                billed_hours_override: true,
             }),
         }
     }
@@ -1268,9 +1350,79 @@ impl ShopApp {
         ui.add_space(18.);
         card().show(ui, |ui| {
             ui.label(RichText::new("Purchase journal").size(18.).strong());
+            ui.horizontal_wrapped(|ui| {
+                ComboBox::from_id_salt("purchase_filter")
+                    .selected_text(&self.work.purchase_filter)
+                    .show_ui(ui, |ui| {
+                        for filter in ["All bills", "Open bills", "Overdue", "Paid"] {
+                            ui.selectable_value(
+                                &mut self.work.purchase_filter,
+                                filter.into(),
+                                filter,
+                            );
+                        }
+                    });
+                ComboBox::from_id_salt("purchase_sort")
+                    .selected_text(
+                        ["Newest", "Oldest", "Due date", "Supplier", "Amount"]
+                            .get(self.work.purchase_sort)
+                            .copied()
+                            .unwrap_or("Newest"),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (index, sort) in
+                            ["Newest", "Oldest", "Due date", "Supplier", "Amount"]
+                                .iter()
+                                .enumerate()
+                        {
+                            ui.selectable_value(&mut self.work.purchase_sort, index, *sort);
+                        }
+                    });
+            });
             ui.add_space(12.);
+            let today = today();
+            let mut expenses = self
+                .d
+                .expenses
+                .clone()
+                .into_iter()
+                .filter(|expense| {
+                    if expense.voided {
+                        return false;
+                    }
+                    let balance = self.d.bill_balance(expense);
+                    let matches_filter = match self.work.purchase_filter.as_str() {
+                        "Open bills" => balance > 0,
+                        "Overdue" => balance > 0 && expense.due < today,
+                        "Paid" => balance == 0,
+                        _ => true,
+                    };
+                    matches_filter
+                        && wild_match(
+                            &self.search,
+                            &format!(
+                                "EXP-{} {} {} {} {} {}",
+                                expense.id,
+                                expense.vendor,
+                                expense.category,
+                                expense.memo,
+                                expense.date,
+                                money(expense.net + expense.hst)
+                            ),
+                        )
+                })
+                .collect::<Vec<_>>();
+            match self.work.purchase_sort {
+                1 => expenses.sort_by(|a, b| a.date.cmp(&b.date)),
+                2 => expenses.sort_by(|a, b| a.due.cmp(&b.due)),
+                3 => expenses.sort_by(|a, b| {
+                    a.vendor.to_lowercase().cmp(&b.vendor.to_lowercase())
+                }),
+                4 => expenses.sort_by(|a, b| (a.net + a.hst).cmp(&(b.net + b.hst))),
+                _ => expenses.sort_by(|a, b| b.date.cmp(&a.date)),
+            }
             Grid::new("expenses")
-                .num_columns(7)
+                .num_columns(10)
                 .min_col_width(100.)
                 .spacing([16., 18.])
                 .striped(true)
@@ -1279,42 +1431,52 @@ impl ShopApp {
                         "DATE",
                         "VENDOR",
                         "CATEGORY",
+                        "DUE",
                         "NET",
                         "HST / ITC",
                         "TOTAL",
-                        "STATUS",
+                        "BALANCE",
+                        "RECEIPT",
+                        "ACTIONS",
                     ] {
                         muted(ui, h);
                     }
                     ui.end_row();
-                    for e in self
-                        .d
-                        .expenses
-                        .clone()
-                        .into_iter()
-                        .rev()
-                        .filter(|e| {
-                            wild_match(
-                                &self.search,
-                                &format!(
-                                    "EXP-{} {} {} {} {} {}",
-                                    e.id,
-                                    e.vendor,
-                                    e.category,
-                                    e.memo,
-                                    e.date,
-                                    money(e.net + e.hst)
-                                ),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                    {
+                    for e in expenses {
+                        let balance = self.d.bill_balance(&e);
+                        let receipt_count = self
+                            .d
+                            .ops
+                            .attachments
+                            .iter()
+                            .filter(|attachment| attachment.expense == e.id)
+                            .count();
                         ui.label(short_date(&e.date));
                         if ui.link(&e.vendor).clicked() {
-                            self.work.target = e.id;
-                            self.dialog = "purchase_detail".into();
+                            if let Some(vendor) = self
+                                .d
+                                .ops
+                                .vendors
+                                .iter()
+                                .find(|vendor| vendor.name == e.vendor)
+                                .cloned()
+                            {
+                                self.work.vendor = vendor;
+                                self.page = 9;
+                                self.work.tab = 1;
+                                self.dialog = "vendor".into();
+                            } else {
+                                self.work.target = e.id;
+                                self.dialog = "purchase_detail".into();
+                            }
                         }
                         ui.label(&e.category);
+                        ui.horizontal(|ui| {
+                            ui.label(short_date(&e.due));
+                            if balance > 0 && e.due < today {
+                                badge(ui, "Overdue");
+                            }
+                        });
                         ui.label(money(e.net));
                         ui.label(format!(
                             "{} / {}",
@@ -1322,15 +1484,28 @@ impl ShopApp {
                             money(e.hst * e.claimable / 100)
                         ));
                         ui.label(RichText::new(money(e.net + e.hst)).strong());
-                        if e.paid {
-                            badge(ui, "Paid");
-                        } else if ui.small_button("Pay bill").clicked() {
-                            self.work.target = e.id;
-                            self.work.amount =
-                                format!("{:.2}", self.d.bill_balance(&e) as f64 / 100.);
-                            self.work.date = today();
-                            self.work.action = "Pay bill".into();
-                            self.dialog = "money".into();
+                        ui.label(money(balance));
+                        if receipt_count > 0 {
+                            badge(ui, &format!("{} attached", receipt_count));
+                        } else {
+                            muted(ui, "—");
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Details").clicked() {
+                                self.work.target = e.id;
+                                self.dialog = "purchase_detail".into();
+                            }
+                            if balance > 0 && ui.small_button("Pay").clicked() {
+                                self.work.target = e.id;
+                                self.work.amount = format!("{:.2}", balance as f64 / 100.);
+                                self.work.date = today.clone();
+                                self.work.action = "Pay bill".into();
+                                self.dialog = "money".into();
+                            }
+                            if balance == 0 {
+                                badge(ui, "Paid");
+                            }
+                        });
                         }
                         ui.end_row();
                     }
@@ -1408,7 +1583,9 @@ impl ShopApp {
         });
         ui.add_space(15.);
         let rev = self.d.revenue(&self.from, &self.to);
-        let costs = self.cost(&self.from, &self.to);
+        let cogs = self.d.cogs(&self.from, &self.to);
+        let sga = self.d.sga(&self.from, &self.to);
+        let costs = self.d.costs(&self.from, &self.to);
         match self.report {
             0 => {
                 ui.columns(3, |c| {
@@ -1422,9 +1599,12 @@ impl ShopApp {
                     );
                     metric(
                         &mut c[1],
-                        "OPERATING COSTS",
-                        &money(costs),
-                        "Including non-claimable HST",
+                        "GROSS PROFIT",
+                        &money(rev - cogs),
+                        &format!(
+                            "{:.1}% gross margin",
+                            if rev > 0 { (rev - cogs) as f64 / rev as f64 * 100. } else { 0. }
+                        ),
                         "↘",
                         ORANGE,
                     );
@@ -1448,13 +1628,165 @@ impl ShopApp {
                 card().show(ui, |ui| {
                     report_row(ui, "Total operating and other revenue", rev, true);
                     ui.separator();
+                    report_row(ui, "Cost of goods sold (COGS)", cogs, false);
+                    report_row(ui, "Gross profit", rev - cogs, true);
+                    report_row(ui, "Selling, general & administrative (SG&A)", sga, false);
+                    report_row(ui, "Other expenses", costs - cogs - sga, false);
+                    ui.horizontal(|ui| {
+                        ui.label("Gross margin");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(format!(
+                                "{:.1}%",
+                                if rev > 0 { (rev - cogs) as f64 / rev as f64 * 100. } else { 0. }
+                            ));
+                        });
+                    });
+                    ui.separator();
+                    if ui.link("Configure accounts and reporting classes").clicked() {
+                        self.navigate_page(12);
+                    }
                     for account in self.d.ops.accounts.iter().filter(|a| a.kind == "Expense") {
-                        report_row(
-                            ui,
-                            &account.name,
-                            self.d.account(&account.name, &self.from, &self.to),
-                            false,
-                        );
+                        let account_total = self.d.account(&account.name, &self.from, &self.to);
+                        CollapsingHeader::new(format!("{}  {}", account.name, money(account_total)))
+                            .show(ui, |ui| {
+                                let mut months: Vec<String> = vec![];
+                                if let (Ok(from), Ok(to)) = (
+                                    NaiveDate::parse_from_str(&self.from, "%Y-%m-%d"),
+                                    NaiveDate::parse_from_str(&self.to, "%Y-%m-%d"),
+                                ) {
+                                    let mut cursor = NaiveDate::from_ymd_opt(from.year(), from.month(), 1).unwrap();
+                                    let end = NaiveDate::from_ymd_opt(to.year(), to.month(), 1).unwrap();
+                                    while cursor <= end {
+                                        months.push(cursor.format("%Y-%m").to_string());
+                                        let (next_year, next_month) = if cursor.month() == 12 {
+                                            (cursor.year() + 1, 1)
+                                        } else {
+                                            (cursor.year(), cursor.month() + 1)
+                                        };
+                                        cursor = NaiveDate::from_ymd_opt(next_year, next_month, 1).unwrap();
+                                    }
+                                }
+
+                                if !months.is_empty() {
+                                    Grid::new(format!("pnl_matrix_{}", account.name))
+                                        .num_columns(months.len() + 1)
+                                        .striped(true)
+                                        .show(ui, |ui| {
+                                            muted(ui, "Month");
+                                            for month in &months {
+                                                muted(ui, month);
+                                            }
+                                            ui.end_row();
+                                            ui.label("Account");
+                                            for month in &months {
+                                                let month_start = format!("{month}-01");
+                                                let month_end = format!("{month}-31");
+                                                ui.label(money(self.d.account(
+                                                    &account.name,
+                                                    &month_start,
+                                                    &month_end,
+                                                )));
+                                            }
+                                            ui.end_row();
+
+                                        });
+                                }
+                                ui.add_space(8.);
+                                let mut vendors: std::collections::BTreeMap<String, i64> =
+                                    std::collections::BTreeMap::new();
+                                for expense in &self.d.ops.expenses {
+                                    if expense.voided
+                                        || expense.date < self.from
+                                        || expense.date > self.to
+                                    {
+                                        continue;
+                                    }
+                                    let itemized_lines = self.d.ops.purchase_lines.iter()
+                                        .filter(|line| line.expense == expense.id && line.category == account.name)
+                                        .collect::<Vec<_>>();
+                                    let supplier_total = if itemized_lines.is_empty() {
+                                        if expense.category == account.name { expense.net } else { 0 }
+                                    } else {
+                                        itemized_lines.iter().map(|line| line.net).sum()
+                                    };
+                                    if supplier_total != 0 {
+                                        *vendors.entry(expense.vendor.clone()).or_default() += supplier_total;
+                                    }
+                                }
+                                if vendors.is_empty() {
+                                    muted(ui, "No supplier detail for this account.");
+                                } else {
+                                    for (supplier, supplier_total) in vendors {
+                                        CollapsingHeader::new(format!(
+                                            "{}  {}",
+                                            supplier,
+                                            money(supplier_total)
+                                        ))
+                                        .show(ui, |ui| {
+                                            for expense in self.d.ops.expenses.iter()
+                                                .filter(|expense| {
+                                                    !expense.voided
+                                                        && expense.vendor == supplier
+                                                        && expense.date >= self.from
+                                                        && expense.date <= self.to
+                                                })
+                                                .rev()
+                                            {
+                                                let expense_lines: Vec<crate::ops::PurchaseLine> =
+                                                    self.d.ops.purchase_lines
+                                                        .iter()
+                                                        .filter(|line| {
+                                                            line.expense == expense.id
+                                                                && line.category == account.name
+                                                        })
+                                                        .cloned()
+                                                        .collect();
+                                                if expense_lines.is_empty()
+                                                    && expense.category != account.name
+                                                {
+                                                    continue;
+                                                }
+                                                let expense_total: i64 =
+                                                    if expense_lines.is_empty() {
+                                                        expense.net
+                                                    } else {
+                                                        expense_lines.iter().map(|line| line.net).sum()
+                                                    };
+                                                ui.horizontal(|ui| {
+                                                    muted(ui, &expense.date);
+                                                    if ui.link(format!(
+                                                        "{} · {}",
+                                                        if expense_lines.is_empty() && expense.memo.trim().is_empty() {
+                                                            "Unitemized expense".to_string()
+                                                        } else if expense.memo.trim().is_empty() {
+                                                            expense_lines
+                                                                .iter()
+                                                                .map(|line| line.description.clone())
+                                                                .filter(|description| !description.trim().is_empty())
+                                                                .collect::<Vec<_>>()
+                                                                .join(", ")
+                                                        } else if expense_lines.is_empty() {
+                                                            expense.memo.clone()
+                                                        } else {
+                                                            expense.memo.clone()
+                                                        },
+                                                        format!("EXP-{}", expense.id),
+                                                    ))
+                                                    .clicked()
+                                                    {
+                                                        self.work.target = expense.id;
+                                                        self.dialog = "purchase_detail".into();
+                                                    }
+                                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                        ui.label(RichText::new(money(expense_total)).strong());
+                                                    });
+                                                });
+                                                ui.separator();
+                                            }
+                                        });
+                                    }
+                                }
+                            });
                     }
                     ui.separator();
                     report_row(ui, "Net operating profit", rev - costs, true);
@@ -1472,6 +1804,7 @@ impl ShopApp {
                     );
                     muted(ui, &format!("As of {} · all unpaid invoices", today()));
                     ui.add_space(15.);
+                    let mut customer_to_open = None;
                     Grid::new("aging")
                         .num_columns(6)
                         .min_col_width(125.)
@@ -1489,7 +1822,7 @@ impl ShopApp {
                                 muted(ui, h);
                             }
                             ui.end_row();
-                            for c in &self.d.customers {
+                            for c in &self.d.customers.clone() {
                                 let mut b = [0; 5];
                                 for i in self
                                     .d
@@ -1514,7 +1847,9 @@ impl ShopApp {
                                     b[k] += self.d.balance(i);
                                 }
                                 if b.iter().sum::<i64>() > 0 {
-                                    ui.label(&c.name);
+                                    if ui.link(&c.name).clicked() {
+                                        customer_to_open = Some(c.id);
+                                    }
                                     for n in b {
                                         ui.label(money(n));
                                     }
@@ -1522,6 +1857,39 @@ impl ShopApp {
                                 }
                             }
                         });
+                    if let Some(id) = customer_to_open {
+                        self.open_record(crate::records::Target::Customer(id), false);
+                    }
+                    for customer in self.d.customers.clone() {
+                        let open_invoices = self.d.invoices.iter()
+                            .filter(|invoice| invoice.customer == customer.id && self.d.balance(invoice) > 0)
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        if open_invoices.is_empty() {
+                            continue;
+                        }
+                        CollapsingHeader::new(format!(
+                            "{} · {} open invoice{}",
+                            customer.name,
+                            open_invoices.len(),
+                            if open_invoices.len() == 1 { "" } else { "s" }
+                        ))
+                        .show(ui, |ui| {
+                            for invoice in &open_invoices {
+                                ui.horizontal(|ui| {
+                                    if ui.link(&invoice.number).clicked() {
+                                        self.view_invoice(invoice.id);
+                                        self.workspace_tab = 1;
+                                    }
+                                    muted(ui, &format!("Due {}", short_date(&invoice.due)));
+                                    badge(ui, &self.d.status(invoice));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(RichText::new(money(self.d.balance(invoice))).strong());
+                                    });
+                                });
+                            }
+                        });
+                    }
                 });
             }
             3 => {
@@ -1691,12 +2059,23 @@ impl ShopApp {
             "",
         );
         self.branding_entry(ui);
-        card().show(ui,|ui|{ui.label(RichText::new("Business information").size(18.).strong());field(ui,"Shop name",&mut self.settings.shop);field(ui,"Address",&mut self.settings.address);field(ui,"Phone",&mut self.settings.phone);field(ui,"Email",&mut self.settings.email);field(ui,"HST registration number",&mut self.settings.hst_number);ui.add_space(8.);ui.label(RichText::new("Ontario HST · 13% (regular method)").strong());muted(ui,"The tax rate is stored on each invoice. Effective-dated rates are managed below and frozen on posted invoices.");ui.add_space(12.);ui.label("Lawyer-reviewed footer wording (prints verbatim)");ui.add(TextEdit::multiline(&mut self.settings.legal).desired_rows(4).desired_width(f32::INFINITY));ui.add_space(10.);field(ui,"Soft lock through (YYYY-MM-DD, or blank)",&mut self.settings.lock_date);if primary(ui,"Save settings").clicked(){if !self.settings.lock_date.is_empty()&&!date_valid(&self.settings.lock_date){self.error="Enter a valid lock date".into()}else{let s=self.settings.clone();self.commit(|d|{d.settings=s;d.log("Business settings updated");Ok(())});}}});
+        card().show(ui,|ui|{ui.label(RichText::new("Business information").size(18.).strong());field(ui,"Shop name",&mut self.settings.shop);field(ui,"Address",&mut self.settings.address);field(ui,"Phone",&mut self.settings.phone);field(ui,"Email",&mut self.settings.email);field(ui,"HST registration number",&mut self.settings.hst_number);ui.add_space(8.);ui.label(RichText::new(format!("Ontario HST · {:.2}% current rate (regular method)",self.d.tax_rate(&today()) as f64/100.)).strong());muted(ui,"The tax rate is stored on each invoice. Effective-dated rates are managed below and frozen on posted invoices.");ui.add_space(12.);ui.label("Lawyer-reviewed footer wording (prints verbatim)");ui.add(TextEdit::multiline(&mut self.settings.legal).desired_rows(4).desired_width(f32::INFINITY));ui.add_space(10.);field(ui,"Soft lock through (YYYY-MM-DD, or blank)",&mut self.settings.lock_date);if primary(ui,"Save settings").clicked(){if !self.settings.lock_date.is_empty()&&!date_valid(&self.settings.lock_date){self.error="Enter a valid lock date".into()}else{let s=self.settings.clone();self.commit(|d|{d.settings=s;d.log("Business settings updated");Ok(())});}}});
         ui.add_space(18.);
         card().show(ui,|ui|{ui.label(RichText::new("Backups & exports").size(18.).strong());muted(ui,"A dated local backup is created when an existing business file opens. Back up to a second device regularly.");ui.add_space(10.);ui.horizontal(|ui|{if ui.button("Create backup now").clicked(){if let Some(s)=&self.store{match s.backup(){Ok(p)=>self.notice=format!("Backup saved: {}",p.display()),Err(e)=>self.error=e}}}if ui.button("Export all records").clicked(){self.export()}if ui.button("Create / open another company").clicked(){self.dialog="companies".into()}});if let Some(s)=&self.store{muted(ui,&format!("Business file: {}",s.path.display()));}muted(ui,"Exports include CSV tables plus a complete JSON copy. Encrypted backups, restore, and Gmail delivery are available in Daily operations.");});
         ui.add_space(18.);
         card().show(ui,|ui|{ui.label(RichText::new("Operational workspace").size(18.).strong());ui.label("Available: customers, linked vehicles, invoice and estimate entry, packages, hidden hours, payments, bills, separate journals, Ontario HST working paper, KPI dashboard, price history, PDF invoices, audit log, local backups, and exports.");ui.add_space(8.);ui.label("Use Daily operations for credits, deposits, suppliers, renewals, assets, interest, imports, recovery and company files. Configure your printer and Gmail credentials before using those services. HST return snapshots support review and record keeping; filing is through CRA.");});
     }
+
+    fn chart_of_accounts_workspace(&mut self, ui: &mut Ui) {
+        self.header(
+            ui,
+            "Chart of accounts",
+            "Create accounts, set reporting classes, and route invoice revenue by line category.",
+            "",
+        );
+        self.chart_of_accounts_editor(ui);
+    }
+
     fn settings_workspace(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             for (index, label) in ["Business & data", "Billing & operations"]
@@ -1889,7 +2268,7 @@ impl ShopApp {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Correction date");
                 ui.add(TextEdit::singleline(&mut self.work.date).desired_width(110.));
-                ui.label("Reason *");
+                ui.label("Correction reason (optional)");
                 ui.add(TextEdit::singleline(&mut self.reason).desired_width(420.));
             });
             ui.add_space(8.);
@@ -1932,7 +2311,15 @@ impl ShopApp {
                         if ui
                             .selectable_label(
                                 false,
-                                format!("{}  ·  {}", item.name, money(item.price)),
+                                format!(
+                                    "{} · {} · sell {} · cost {} · {:.2} h · HST {}",
+                                    item.name,
+                                    item.category,
+                                    money(item.price),
+                                    money(item.cost),
+                                    item.hours as f64 / 100.,
+                                    if item.taxable { "yes" } else { "no" }
+                                ),
                             )
                             .clicked()
                         {
@@ -1944,6 +2331,7 @@ impl ShopApp {
                                 taxable: item.taxable,
                                 hours: format!("{:.2}", item.hours as f64 / 100.),
                                 employee: String::new(),
+                                billed_hours_override: item.category == "Labour" && item.hours > 0,
                             };
                             if self.lines.len() == 1 && self.lines[0].desc.is_empty() {
                                 self.lines[0] = line
@@ -1971,6 +2359,8 @@ impl ShopApp {
                 });
         });
         ui.add_space(6.);
+        let mut employees = self.d.ops.employees.clone();
+        employees.sort_by_key(|name| name.to_lowercase());
         let mut remove = None;
         for (k, line) in self.lines.iter_mut().enumerate() {
             ui.push_id(k, |ui| {
@@ -1995,6 +2385,9 @@ impl ShopApp {
                                 });
                             ui.label("Qty");
                             ui.add(DragValue::new(&mut line.qty).range(1..=10000));
+                            if line.category == "Labour" && !line.billed_hours_override {
+                                line.hours = format!("{:.2}", line.qty as f64);
+                            }
                             ui.label("$");
                             ui.add(
                                 TextEdit::singleline(&mut line.price)
@@ -2018,11 +2411,38 @@ impl ShopApp {
                                                 .desired_width(65.),
                                         );
                                         ui.label("Employee");
-                                        ui.add(
-                                            TextEdit::singleline(&mut line.employee)
-                                                .desired_width(180.)
-                                                .hint_text("Unassigned"),
-                                        );
+                                        let selected = if line.employee.is_empty() {
+                                            "Unassigned".to_string()
+                                        } else {
+                                            line.employee.clone()
+                                        };
+                                        ComboBox::from_id_salt(("invoice_employee", k))
+                                            .width(180.)
+                                            .selected_text(selected)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    &mut line.employee,
+                                                    String::new(),
+                                                    "Unassigned",
+                                                );
+                                                for employee in &employees {
+                                                    ui.selectable_value(
+                                                        &mut line.employee,
+                                                        employee.clone(),
+                                                        employee,
+                                                    );
+                                                }
+                                                let current = line.employee.clone();
+                                                if !current.is_empty()
+                                                    && !employees.iter().any(|name| name == &current)
+                                                {
+                                                    ui.selectable_value(
+                                                        &mut line.employee,
+                                                        current.clone(),
+                                                        format!("{current} · legacy assignment"),
+                                                    );
+                                                }
+                                            });
                                     });
                                 },
                             );
@@ -2186,15 +2606,23 @@ impl ShopApp {
         else {
             return;
         };
+        let mut related_record = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new(&i.number).size(26.).strong());
             badge(ui, &self.d.status(&i));
         });
-        ui.label(
-            RichText::new(self.d.customer(i.customer))
-                .size(16.)
-                .strong(),
-        );
+        ui.horizontal_wrapped(|ui| {
+            if ui.link(RichText::new(self.d.customer(i.customer)).size(16.).strong()).clicked() {
+                related_record = Some(crate::records::Target::Customer(i.customer));
+            }
+            if ui.link(self.d.vehicle_name(&i)).clicked() {
+                related_record = Some(crate::records::Target::Vehicle(i.customer, i.vehicle));
+            }
+        });
+        if let Some(target) = related_record {
+            self.open_record(target, false);
+            return;
+        }
         self.invoice_actions(ui, &i);
         ui.add_space(8.);
         ui.horizontal(|ui| {
@@ -2610,32 +3038,175 @@ impl ShopApp {
         }
     }
     fn customer_activity_tab(&mut self, ui: &mut Ui) {
-        let events = self
+        let customer_id = self.customer.id;
+        let mut activity = Vec::<(String, String, String, Option<u64>)>::new();
+        for event in self
             .d
             .ops
             .invoice_events
             .iter()
-            .filter(|event| event.snapshot.customer == self.customer.id)
-            .cloned()
-            .collect::<Vec<_>>();
-        if events.is_empty() {
+            .filter(|event| event.snapshot.customer == customer_id)
+        {
+            if ![
+                "Payment received",
+                "Credit issued",
+                "Deposit applied",
+                "Credit applied",
+            ]
+            .contains(&event.action.as_str())
+            {
+                activity.push((
+                    event.time.clone(),
+                    event.action.clone(),
+                    event.reason.clone(),
+                    Some(event.invoice),
+                ));
+            }
+        }
+        for payment in &self.d.payments {
+            let Some(invoice) = self.d.invoices.iter().find(|invoice| invoice.id == payment.invoice)
+            else {
+                continue;
+            };
+            if invoice.customer == customer_id {
+                activity.push((
+                    payment.date.clone(),
+                    format!("Payment · {}", money(self.d.received(payment))),
+                    format!("{} · {}", payment.method, payment.reference),
+                    Some(invoice.id),
+                ));
+            }
+        }
+        for credit in self
+            .d
+            .ops
+            .credits
+            .iter()
+            .filter(|credit| credit.customer == customer_id)
+        {
+            activity.push((
+                credit.date.clone(),
+                format!("Credit note CR-{} · {}", money(credit.net + credit.hst)),
+                credit.reason.clone(),
+                Some(credit.invoice),
+            ));
+        }
+        for deposit in self
+            .d
+            .ops
+            .deposits
+            .iter()
+            .filter(|deposit| deposit.customer == customer_id)
+        {
+            activity.push((
+                deposit.date.clone(),
+                format!(
+                    "{} DEP-{} received · {}",
+                    if deposit.kind == "Correction credit" {
+                        "Correction credit"
+                    } else {
+                        "Deposit"
+                    },
+                    deposit.id,
+                    money(deposit.amount)
+                ),
+                format!("{} · {}", deposit.method, deposit.reference),
+                deposit.correction_invoice,
+            ));
+        }
+        for (kind, allocations) in [
+            ("Deposit", &self.d.ops.deposit_allocations),
+            ("Credit", &self.d.ops.credit_allocations),
+        ] {
+            for allocation in allocations.iter().filter(|allocation| {
+                self.d
+                    .invoices
+                    .iter()
+                    .any(|invoice| invoice.id == allocation.invoice && invoice.customer == customer_id)
+            }) {
+                activity.push((
+                    allocation.date.clone(),
+                    format!(
+                        "{} {} · {} INV-{}",
+                        if allocation.amount < 0 {
+                            "Released"
+                        } else {
+                            "Applied"
+                        },
+                        kind,
+                        money(allocation.amount.abs()),
+                        self.d
+                            .invoices
+                            .iter()
+                            .find(|invoice| invoice.id == allocation.invoice)
+                            .map(|invoice| invoice.number.as_str())
+                            .unwrap_or("unknown")
+                    ),
+                    format!("{kind} {}", allocation.source),
+                    Some(allocation.invoice),
+                ));
+            }
+        }
+        for refund in &self.d.ops.refunds {
+            let refund_customer = match refund.kind.as_str() {
+                "Credit" => self
+                    .d
+                    .ops
+                    .credits
+                    .iter()
+                    .find(|credit| credit.id == refund.source)
+                    .map(|credit| credit.customer),
+                "Deposit" => self
+                    .d
+                    .ops
+                    .deposits
+                    .iter()
+                    .find(|deposit| deposit.id == refund.source)
+                    .map(|deposit| deposit.customer),
+                _ => None,
+            };
+            if refund_customer == Some(customer_id) {
+                activity.push((
+                    refund.date.clone(),
+                    format!("{} refund · {}", refund.kind, money(refund.amount)),
+                    refund.reason.clone(),
+                    None,
+                ));
+            }
+        }
+        activity.sort_by(|left, right| right.0.cmp(&left.0));
+        if activity.is_empty() {
             muted(
                 ui,
-                "Customer activity will appear here as documents are created and paid.",
+                "Customer activity will appear here as documents and account transactions are recorded.",
             );
         }
-        for event in events.iter().rev() {
+        let mut open_invoice = None;
+        for (date, title, detail, invoice) in activity {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&event.action).strong());
-                ui.label(&event.snapshot.number);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    muted(ui, &event.time)
-                });
+                muted(ui, &date);
+                ui.label(RichText::new(title).strong());
+                if let Some(invoice_id) = invoice {
+                    if let Some(number) = self
+                        .d
+                        .invoices
+                        .iter()
+                        .find(|document| document.id == invoice_id)
+                        .map(|document| document.number.clone())
+                    {
+                        if ui.link(number).clicked() {
+                            open_invoice = Some(invoice_id);
+                        }
+                    }
+                }
             });
-            if !event.reason.is_empty() {
-                muted(ui, &event.reason);
+            if !detail.trim().is_empty() {
+                muted(ui, &detail);
             }
             ui.separator();
+        }
+        if let Some(invoice_id) = open_invoice {
+            self.view_invoice(invoice_id);
         }
     }
     fn history(&mut self, ui: &mut Ui) {
@@ -2689,6 +3260,231 @@ impl ShopApp {
             }
         }
     }
+    pub(super) fn full_page_dialog_active(&self) -> bool {
+        matches!(
+            self.dialog.as_str(),
+            "invoice" | "detail" | "customer" | "expense" | "history"
+                | "item" | "prices" | "journal" | "branding" | "empty" | "vendor"
+                | "purchase_detail" | "companies" | "print" | "email" | "statement"
+                | "money" | "recurring" | "asset" | "transfer" | "bank_match"
+                | "interest_edit" | "tax_adjust" | "convert_estimate" | "renew_estimate"
+        )
+    }
+    pub(super) fn full_page_dialog(&mut self, ui: &mut Ui) {
+        let mode = self.dialog.clone();
+        if self.pending_workspace_close && self.pending_workspace_close_dialog != mode {
+            self.pending_workspace_close = false;
+            self.pending_workspace_close_dialog.clear();
+        }
+        let title = match mode.as_str() {
+            "invoice" => if self.estimate {
+                if self.work.edit_invoice > 0 { "Edit estimate" } else { "New estimate" }
+            } else if self.work.edit_invoice > 0 { "Edit invoice draft" } else { "New invoice" },
+            "branding" => "Invoice & estimate design",
+            "detail" => "Invoice details",
+            "customer" => "Customer & vehicles",
+            "vendor" => "Supplier",
+            "expense" => "Record a purchase",
+            "history" => "Vehicle service history",
+            "item" => "Catalog item",
+            "prices" => "Cost & price history",
+            "journal" => "Advanced · Manual journal entry",
+            "empty" => "Start an empty business",
+            "purchase_detail" => "Purchase details",
+            "companies" => "Companies",
+            "print" => "Print & PDF",
+            "email" => "Email document",
+            "statement" => "Customer statement",
+            "money" => "Record transaction",
+            "recurring" => "Recurring expense",
+            "asset" => "Fixed asset",
+            "transfer" => "Transfer",
+            "bank_match" => "Match bank transaction",
+            "interest_edit" => "Interest change",
+            "tax_adjust" => "HST adjustment",
+            "convert_estimate" => "Create invoice from estimate",
+            "renew_estimate" => "Renew estimate",
+            _ => "Details",
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).size(24.).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Close  ×").clicked() {
+                    if matches!(
+                        mode.as_str(),
+                        "invoice" | "customer" | "vendor" | "expense" | "item"
+                            | "journal" | "branding" | "money" | "recurring" | "asset"
+                            | "transfer" | "bank_match" | "interest_edit" | "tax_adjust"
+                            | "email" | "companies" | "convert_estimate" | "renew_estimate"
+                    ) {
+                        self.pending_workspace_close = true;
+                        self.pending_workspace_close_dialog = mode.clone();
+                    } else if matches!(mode.as_str(), "convert_estimate" | "renew_estimate") {
+                        self.dialog = "detail".into();
+                    } else if self.work.return_to == "invoice" {
+                        self.dialog = "invoice".into();
+                        self.work.return_to.clear();
+                    } else {
+                        self.dialog.clear();
+                    }
+                    self.error.clear();
+                }
+            });
+        });
+        if self.pending_workspace_close {
+            Frame::new()
+                .fill(Color32::from_rgb(251, 239, 222))
+                .corner_radius(6.)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Discard unsaved changes?")
+                                .strong()
+                                .color(ORANGE),
+                        );
+                        if ui.button("Keep editing").clicked() {
+                            self.pending_workspace_close = false;
+                            self.pending_workspace_close_dialog.clear();
+                        }
+                        if ui.button("Discard changes").clicked() {
+                            self.pending_workspace_close = false;
+                            self.pending_workspace_close_dialog.clear();
+                            if matches!(mode.as_str(), "convert_estimate" | "renew_estimate") {
+                                self.dialog = "detail".into();
+                            } else if mode == "companies" {
+                                self.work.company_name.clear();
+                                self.work.copy_contacts = false;
+                                self.dialog.clear();
+                            } else if self.work.return_to == "invoice" {
+                                self.dialog = "invoice".into();
+                                self.work.return_to.clear();
+                            } else {
+                                self.dialog.clear();
+                            }
+                            self.error.clear();
+                            self.notice.clear();
+                        }
+                    });
+                });
+        }
+        ui.separator();
+        ScrollArea::both()
+            .id_salt(("full_page_dialog", self.active_tab_id(), mode.clone()))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                match mode.as_str() {
+                    "branding" => self.branding_editor(ui),
+                    "invoice" => self.invoice_editor(ui),
+                    "detail" => self.detail(ui),
+                    "customer" => self.customer_editor(ui),
+                    "vendor" => self.vendor_form(ui),
+                    "expense" => self.purchase_editor(ui),
+                    "purchase_detail" => self.purchase_detail(ui),
+                    "history" => self.history(ui),
+                    "item" => self.item_editor(ui),
+                    "journal" => self.journal_editor(ui),
+                    "companies" | "print" | "email" | "statement" | "money"
+                    | "recurring" | "asset" | "transfer" | "bank_match"
+                    | "interest_edit" | "tax_adjust" => self.operation_full_page(ui),
+                    "convert_estimate" | "renew_estimate" => self.estimate_workflow_page(ui),
+                    "prices" => {
+                        ui.label("Every saved change to a common item's supplier cost and selling price.");
+                        for price in self.d.prices.iter().rev() {
+                            ui.add_space(8.);
+                            ui.label(RichText::new(format!("{} · {}", price.date, price.item)).strong());
+                            ui.label(format!(
+                                "Cost {} → {} ({:+.1}%)   |   Selling price {} → {}",
+                                money(price.old_cost),
+                                money(price.new_cost),
+                                if price.old_cost > 0 {
+                                    (price.new_cost - price.old_cost) as f64 / price.old_cost as f64 * 100.
+                                } else { 0. },
+                                money(price.old_price),
+                                money(price.new_price)
+                            ));
+                            ui.separator();
+                        }
+                        if self.d.prices.is_empty() {
+                            muted(ui, "No changes yet. Edit a catalog item to start tracking.");
+                        }
+                    },
+                    "empty" => {
+                        ui.label("This clears the active sample books and starts with no customers or transactions. A dated backup is saved first. Use this only when you are ready to enter your own records.");
+                        if primary(ui, "Back up & start empty").clicked() {
+                            let backup = self.store.as_ref()
+                                .ok_or("Database unavailable".to_string())
+                                .and_then(|store| store.backup());
+                            match backup {
+                                Ok(_) => {
+                                    self.commit(|data| {
+                                        let settings = data.settings.clone();
+                                        let catalog = data.catalog.clone();
+                                        *data = Data::default();
+                                        data.settings = settings;
+                                        data.catalog = catalog;
+                                        data.log("Empty business started after local backup");
+                                        Ok(())
+                                    });
+                                    if self.error.is_empty() {
+                                        self.dialog.clear();
+                                        self.selected = 0;
+                                        self.record = None;
+                                        self.flow = Default::default();
+                                        self.brand = self.d.ops.document_style.clone();
+                                        self.brand_logo_path.clear();
+                                        self.settings_invoice_start = self.d.ops.invoice_start;
+                                        self.work.account = self.d.ops.bank.clone();
+                                        self.work.category = "Parts & supplies".into();
+                                        self.work.share = None;
+                                        self.work.policy_loaded = false;
+                                        self.work.reconciliation_entries.clear();
+                                        self.work.preview = None;
+                                        self.work.confirmed_import = false;
+                                        self.work.tax_amends = None;
+                                        self.work.tax_amendment_reason.clear();
+                                        self.work.new_employee.clear();
+                                    }
+                                },
+                                Err(error) => self.error = error,
+                            }
+                        }
+                    },
+                    _ => {},
+                }
+                if !self.d.settings.lock_date.is_empty() {
+                    ui.checkbox(&mut self.unlock, "Allow an entry in a closed period (audited)");
+                }
+                if !self.error.is_empty() {
+                    ui.colored_label(ORANGE, &self.error);
+                }
+                if !self.notice.is_empty() {
+                    ui.label(RichText::new(&self.notice).color(GREEN).size(12.));
+                }
+            });
+    }
+    fn workspace_breadcrumb(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            if !self.full_page_dialog_active() && self.can_go_back() {
+                if ui.small_button("← Back").clicked() {
+                    self.history_step(false);
+                }
+            }
+            ui.label(RichText::new("Workspace").color(MUTED));
+            ui.label(RichText::new("›").color(MUTED));
+            ui.label(RichText::new(self.current_page_label()).strong());
+            if self.full_page_dialog_active() {
+                let detail = match self.dialog.as_str() {
+                    "convert_estimate" => "Create invoice",
+                    "renew_estimate" => "Renew estimate",
+                    _ => self.dialog.as_str(),
+                };
+                ui.label(RichText::new("›").color(MUTED));
+                ui.label(RichText::new(detail).color(MUTED));
+            }
+        });
+        ui.add_space(5.);
+    }
     fn item_editor(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 550.);
         let exists = self.d.catalog.iter().any(|i| i.name == self.item.name);
@@ -2726,6 +3522,19 @@ impl ShopApp {
                 "A new item will be added to the common-item catalog."
             },
         );
+        ui.horizontal(|ui| {
+            if exists && ui.button("Delete item").clicked() {
+                let name = self.item.name.clone();
+                self.commit(|d| {
+                    d.catalog.retain(|i| i.name != name);
+                    d.log(format!("Catalog item deleted · {name}"));
+                    Ok(())
+                });
+                if self.error.is_empty() {
+                    self.dialog.clear();
+                }
+            }
+        });
         if primary(ui, "Save item & track price").clicked() {
             match (
                 cents(&self.item_price),
@@ -2768,10 +3577,10 @@ impl ShopApp {
         }
     }
     fn modal(&mut self, ctx: &Context) {
-        if self.dialog.is_empty() {
+        if self.full_page_dialog_active() {
             return;
         }
-        if self.workflow_modal(ctx) {
+        if self.dialog.is_empty() {
             return;
         }
         if self.is_record_workspace() {
@@ -2922,6 +3731,7 @@ impl eframe::App for ShopApp {
                     (5, "▥", "Banking"),
                     (6, "▧", "Reports & HST"),
                     (7, "≡", "Journals & ledger"),
+                    (12, "⊞", "Chart of accounts"),
                 ] {
                     if nav(ui, icon, name, self.page == page) {
                         self.navigate_page(page);
@@ -3085,7 +3895,10 @@ impl eframe::App for ShopApp {
                     .inner_margin(Margin::symmetric(30, 26)),
             )
             .show(ctx, |ui| {
-                self.page_search_bar(ui);
+                self.workspace_breadcrumb(ui);
+                if !self.full_page_dialog_active() {
+                    self.page_search_bar(ui);
+                }
                 ScrollArea::vertical()
                     .id_salt((
                         "main_scroll",
@@ -3096,6 +3909,10 @@ impl eframe::App for ShopApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        if self.full_page_dialog_active() {
+                            self.full_page_dialog(ui);
+                            return;
+                        }
                         if self.local_results_page() {
                             self.record_search_results(ui, false);
                             return;
@@ -3112,6 +3929,7 @@ impl eframe::App for ShopApp {
                             6 => self.reports(ui),
                             7 => self.journals(ui),
                             9 => self.operations(ui),
+                            12 => self.chart_of_accounts_workspace(ui),
                             _ => {
                                 self.settings_workspace(ui);
                             }
