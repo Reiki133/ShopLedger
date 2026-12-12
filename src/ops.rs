@@ -194,6 +194,10 @@ pub struct Recurring {
     pub alert_days: i64,
     pub enabled: bool,
     pub automatic: bool,
+    #[serde(default)]
+    pub customer: Option<u64>,
+    #[serde(default)]
+    pub vehicle: Option<usize>,
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Attachment {
@@ -452,7 +456,7 @@ pub fn default_payment_terms() -> Vec<PaymentTerms> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Data, Line, Operations};
+    use super::{Customer, Data, Expense, Line, Operations, PurchaseLine, Recurring, Vehicle};
 
     #[test]
     fn older_company_data_defaults_to_an_empty_employee_roster() {
@@ -491,6 +495,8 @@ mod tests {
             taxable: true,
             hours: 0,
             employee: String::new(),
+            vehicle: None,
+            service_package: None,
         });
         d.issue(invoice).unwrap();
         d
@@ -550,6 +556,253 @@ mod tests {
             assert!(d.assign_invoice_labour(id, 0, "Ari").is_err());
         }
         assert!(d.invoices.last().unwrap().lines[0].is_unassigned_labour());
+    }
+
+    fn linked_expense_fixture() -> (Data, u64) {
+        let mut d = Data::default();
+        let customer_id = d.id();
+        d.customers.push(Customer {
+            id: customer_id,
+            name: "Linked Customer".into(),
+            vehicles: vec![Vehicle {
+                name: "2020 Test Car".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        (d, customer_id)
+    }
+    fn linked_expense(customer: Option<u64>, vehicle: Option<usize>) -> Expense {
+        Expense {
+            id: 0,
+            vendor: "Supplier".into(),
+            category: "Parts & supplies".into(),
+            date: "2027-01-01".into(),
+            due: "2027-01-01".into(),
+            net: 0,
+            hst: 0,
+            claimable: 100,
+            paid: false,
+            memo: String::new(),
+            voided: false,
+            customer,
+            vehicle,
+            invoice: None,
+        }
+    }
+    fn linked_lines() -> Vec<PurchaseLine> {
+        vec![PurchaseLine {
+            expense: 0,
+            description: "Part".into(),
+            category: "Parts & supplies".into(),
+            net: 1000,
+            hst: 130,
+            claimable: 100,
+        }]
+    }
+
+    #[test]
+    fn expense_customer_vehicle_link_is_optional_and_validated() {
+        let (mut d, customer_id) = linked_expense_fixture();
+        let unlinked = d
+            .book_purchase(linked_expense(None, None), linked_lines(), "")
+            .unwrap();
+        let whole = d
+            .book_purchase(linked_expense(Some(customer_id), None), linked_lines(), "")
+            .unwrap();
+        let vehicle = d
+            .book_purchase(linked_expense(Some(customer_id), Some(0)), linked_lines(), "")
+            .unwrap();
+        let stored = |id: u64| {
+            d.expenses
+                .iter()
+                .find(|e| e.id == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(stored(unlinked).customer, None);
+        assert_eq!(stored(unlinked).vehicle, None);
+        assert_eq!(stored(whole).customer, Some(customer_id));
+        assert_eq!(stored(whole).vehicle, None);
+        assert_eq!(stored(vehicle).customer, Some(customer_id));
+        assert_eq!(stored(vehicle).vehicle, Some(0));
+        assert_eq!(d.linked_customer_name(Some(customer_id)), "Linked Customer");
+        assert_eq!(
+            d.linked_vehicle_name(Some(customer_id), Some(0)),
+            "2020 Test Car"
+        );
+
+        let invoice_id = d.id();
+        d.invoices.push(crate::data::Invoice {
+            id: invoice_id,
+            customer: customer_id,
+            vehicle: 0,
+            mileage: String::new(),
+            date: "2027-01-01".into(),
+            due: "2027-01-01".into(),
+            number: "INV-1".into(),
+            status: "Posted".into(),
+            lines: vec![Line {
+                description: "Service".into(),
+                category: "Labour".into(),
+                qty: 1,
+                price: 10000,
+                taxable: false,
+                hours: 0,
+                employee: String::new(),
+                vehicle: None,
+                service_package: None,
+            }],
+            discount: 0,
+            rate: 0,
+            note: String::new(),
+            imported: false,
+            tax_override: Some(0),
+        });
+        let attached = |category: &str, claimable: i64| {
+            let mut e = linked_expense(Some(customer_id), Some(0));
+            e.invoice = Some(invoice_id);
+            let mut lines = linked_lines();
+            lines[0].category = category.into();
+            lines[0].net = 4000;
+            lines[0].hst = 520;
+            lines[0].claimable = claimable;
+            e.category = category.into();
+            (e, lines)
+        };
+        let (e, lines) = attached("Rent", 0);
+        assert!(d.book_purchase(e, lines, "").is_err());
+        let (mut e, lines) = attached("Parts & supplies", 0);
+        e.customer = Some(u64::MAX);
+        assert!(d.book_purchase(e, lines, "").is_err());
+        let (e, lines) = attached("Parts & supplies", 0);
+        d.book_purchase(e, lines, "").unwrap();
+        let invoice = d.invoices.iter().find(|i| i.id == invoice_id).unwrap().clone();
+        assert_eq!(d.invoice_profit(&invoice), (10000, 4520, 5480));
+        assert_eq!(d.linked_invoice_number(Some(invoice_id)), "INV-1");
+
+        let expense_count = d.expenses.len();
+        let journal_count = d.journal.len();
+        for (customer, vehicle_index) in [
+            (None, Some(0)),
+            (Some(u64::MAX), None),
+            (Some(customer_id), Some(9)),
+            (Some(u64::MAX), Some(0)),
+        ] {
+            assert!(
+                d.book_purchase(
+                    linked_expense(customer, vehicle_index),
+                    linked_lines(),
+                    ""
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(d.expenses.len(), expense_count);
+        assert_eq!(d.journal.len(), journal_count);
+
+        let mut legacy_expense = serde_json::to_value(linked_expense(None, None)).unwrap();
+        let expense_object = legacy_expense.as_object_mut().unwrap();
+        expense_object.remove("customer");
+        expense_object.remove("vehicle");
+        let loaded: Expense = serde_json::from_value(legacy_expense).unwrap();
+        assert_eq!(loaded.customer, None);
+        assert_eq!(loaded.vehicle, None);
+
+        let mut legacy_recurring =
+            serde_json::to_value(Recurring::default()).unwrap();
+        let recurring_object = legacy_recurring.as_object_mut().unwrap();
+        recurring_object.remove("customer");
+        recurring_object.remove("vehicle");
+        let loaded: Recurring = serde_json::from_value(legacy_recurring).unwrap();
+        assert_eq!(loaded.customer, None);
+        assert_eq!(loaded.vehicle, None);
+    }
+
+    #[test]
+    fn normalize_clears_dangling_expense_and_recurring_links() {
+        let (mut d, customer_id) = linked_expense_fixture();
+        d.expenses.push(linked_expense(Some(u64::MAX), Some(0)));
+        d.expenses.push(linked_expense(Some(customer_id), Some(9)));
+        d.expenses.push(linked_expense(None, Some(0)));
+        d.expenses.push(linked_expense(Some(customer_id), Some(0)));
+        let first_recurring = d.id();
+        d.ops.recurring.push(Recurring {
+            id: first_recurring,
+            customer: Some(u64::MAX),
+            vehicle: Some(0),
+            ..Default::default()
+        });
+        let second_recurring = d.id();
+        d.ops.recurring.push(Recurring {
+            id: second_recurring,
+            customer: Some(customer_id),
+            vehicle: Some(9),
+            ..Default::default()
+        });
+
+        d.normalize();
+
+        assert_eq!(d.expenses[0].customer, None);
+        assert_eq!(d.expenses[0].vehicle, None);
+        assert_eq!(d.expenses[1].customer, Some(customer_id));
+        assert_eq!(d.expenses[1].vehicle, None);
+        assert_eq!(d.expenses[2].customer, None);
+        assert_eq!(d.expenses[2].vehicle, None);
+        assert_eq!(d.expenses[3].customer, Some(customer_id));
+        assert_eq!(d.expenses[3].vehicle, Some(0));
+        assert_eq!(d.ops.recurring[0].customer, None);
+        assert_eq!(d.ops.recurring[0].vehicle, None);
+        assert_eq!(d.ops.recurring[1].customer, Some(customer_id));
+        assert_eq!(d.ops.recurring[1].vehicle, None);
+    }
+
+    #[test]
+    fn recurring_generation_carries_customer_vehicle_link() {
+        let (mut d, customer_id) = linked_expense_fixture();
+        let id = d.id();
+        d.ops.recurring.push(Recurring {
+            id,
+            vendor: "Rent vendor".into(),
+            category: "Rent".into(),
+            net: 10000,
+            hst: 1300,
+            claimable: 100,
+            next_date: "2027-01-01".into(),
+            months: 1,
+            enabled: true,
+            customer: Some(customer_id),
+            vehicle: Some(0),
+            ..Default::default()
+        });
+        d.generate_recurring(id, "2027-01-01").unwrap();
+        let generated = d.expenses.last().unwrap();
+        assert_eq!(generated.customer, Some(customer_id));
+        assert_eq!(generated.vehicle, Some(0));
+        assert_eq!(d.ops.recurring[0].next_date, "2027-02-01");
+
+        let bad = d.id();
+        d.ops.recurring.push(Recurring {
+            id: bad,
+            vendor: "Bad vendor".into(),
+            category: "Rent".into(),
+            net: 100,
+            hst: 13,
+            claimable: 100,
+            next_date: "2027-01-01".into(),
+            months: 1,
+            enabled: true,
+            customer: None,
+            vehicle: Some(0),
+            ..Default::default()
+        });
+        let expense_count = d.expenses.len();
+        assert!(d.generate_recurring(bad, "2027-01-01").is_err());
+        assert_eq!(d.expenses.len(), expense_count);
+        assert_eq!(
+            d.ops.recurring.iter().find(|r| r.id == bad).unwrap().next_date,
+            "2027-01-01"
+        );
     }
 }
 pub fn standard_accounts() -> Vec<Account> {
@@ -928,6 +1181,60 @@ impl Data {
                 })
             }
         }
+        let customer_ids = self
+            .customers
+            .iter()
+            .map(|c| c.id)
+            .collect::<BTreeSet<_>>();
+        let mut vehicle_links = BTreeSet::new();
+        for c in &self.customers {
+            for index in 0..c.vehicles.len() {
+                vehicle_links.insert((c.id, index));
+            }
+        }
+        let clean_link = |customer: &mut Option<u64>, vehicle: &mut Option<usize>| {
+            if let Some(id) = *customer {
+                if !customer_ids.contains(&id) {
+                    *customer = None;
+                    *vehicle = None;
+                    return;
+                }
+            }
+            if let Some(index) = *vehicle {
+                let valid = customer
+                    .map(|id| vehicle_links.contains(&(id, index)))
+                    .unwrap_or(false);
+                if !valid {
+                    *vehicle = None;
+                }
+            }
+        };
+        for e in &mut self.expenses {
+            clean_link(&mut e.customer, &mut e.vehicle);
+        }
+        for r in &mut self.ops.recurring {
+            clean_link(&mut r.customer, &mut r.vehicle);
+        }
+        for invoice in &mut self.invoices {
+            for line in &mut invoice.lines {
+                if let Some(index) = line.vehicle {
+                    if !vehicle_links.contains(&(invoice.customer, index)) {
+                        line.vehicle = None;
+                    }
+                }
+            }
+        }
+        let invoice_links = self.invoices.iter().map(|i| (i.id, (i.customer, i.vehicle, self.is_estimate(i)))).collect::<BTreeMap<_, _>>();
+        for e in &mut self.expenses {
+            if let Some(id) = e.invoice {
+                match invoice_links.get(&id) {
+                    Some((customer, vehicle, estimate)) if !estimate
+                        && e.customer.is_none_or(|c| c == *customer)
+                        && e.vehicle.is_none_or(|v| v == *vehicle) => {}
+                    _ => e.invoice = None,
+                }
+            }
+        }
         if self.ops.packages.is_empty() {
             for (name, oil, target) in [
                 ("Conventional oil change", 3982, 6000),
@@ -946,6 +1253,8 @@ impl Data {
                             taxable: true,
                             hours: 50,
                             employee: String::new(),
+                            vehicle: None,
+                            service_package: None,
                         },
                         Line {
                             description: "Oil & filter".into(),
@@ -955,6 +1264,8 @@ impl Data {
                             taxable: true,
                             hours: 0,
                             employee: String::new(),
+                            vehicle: None,
+                            service_package: None,
                         },
                     ],
                 })
@@ -1682,13 +1993,8 @@ impl Data {
         {
             return Err("Posted documents are corrected with credits and new invoices".into());
         }
-        if !self
-            .customers
-            .iter()
-            .any(|c| c.id == i.customer && c.vehicles.get(i.vehicle).is_some())
-            || i.discount < 0
-        {
-            return Err("Choose a customer and vehicle, and check the discount".into());
+        if !self.valid_invoice_vehicles(&i) || i.discount < 0 {
+            return Err("Choose vehicles belonging to the customer, and check the discount".into());
         }
         if i.lines.is_empty()
             || i.lines
@@ -1785,9 +2091,7 @@ impl Data {
             || revised.discount < 0
             || revised.subtotal() < 0
             || !(0..=100_000_000_000).contains(&revised.hst())
-            || !self.customers.iter().any(|customer| {
-                customer.id == revised.customer && customer.vehicles.get(revised.vehicle).is_some()
-            })
+            || !self.valid_invoice_vehicles(&revised)
         {
             return Err(
                 "Check the corrected customer, vehicle, dates, lines, prices, and discount".into(),
@@ -2042,6 +2346,99 @@ impl Data {
         *self = staged;
         Ok(())
     }
+    pub fn validate_optional_customer_vehicle(
+        &self,
+        customer: Option<u64>,
+        vehicle: Option<usize>,
+    ) -> Result<(), String> {
+        match customer {
+            None => {
+                if vehicle.is_some() {
+                    return Err(
+                        "Choose a customer before linking an expense to one of their vehicles"
+                            .into(),
+                    );
+                }
+                Ok(())
+            }
+            Some(id) => {
+                let c = self
+                    .customers
+                    .iter()
+                    .find(|c| c.id == id)
+                    .ok_or("Linked customer not found")?;
+                if let Some(index) = vehicle {
+                    if c.vehicles.get(index).is_none() {
+                        return Err(
+                            "Linked vehicle is not one of the chosen customer's vehicles"
+                                .into(),
+                        );
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+    pub fn linked_customer_name(&self, customer: Option<u64>) -> String {
+        customer
+            .and_then(|id| self.customers.iter().find(|c| c.id == id))
+            .map(|c| c.name.clone())
+            .unwrap_or_default()
+    }
+    pub fn linked_invoice_number(&self, invoice: Option<u64>) -> String {
+        invoice
+            .and_then(|id| self.invoices.iter().find(|i| i.id == id))
+            .map(|i| i.number.clone())
+            .unwrap_or_default()
+    }
+    pub fn validate_invoice_attached_expense(
+        &self,
+        e: &Expense,
+        lines: &[PurchaseLine],
+    ) -> Result<(), String> {
+        let Some(id) = e.invoice else { return Ok(()) };
+        let invoice = self.invoices.iter().find(|i| i.id == id)
+            .ok_or("Attached invoice not found")?;
+        if self.is_estimate(invoice) {
+            return Err("Attach expenses only to posted invoices, not estimates".into());
+        }
+        if e.customer.is_some_and(|c| c != invoice.customer) {
+            return Err("The linked customer does not match the attached invoice".into());
+        }
+        if e.vehicle.is_some_and(|v| v != invoice.vehicle) {
+            return Err("The linked vehicle does not match the attached invoice".into());
+        }
+        for line in lines {
+            let account = self.ops.accounts.iter().find(|a| a.name == line.category)
+                .ok_or_else(|| format!("Unknown account '{}'", line.category))?;
+            if account.kind != "Expense" || account.reporting_class() != "COGS" {
+                return Err(format!("Only COGS accounts can be attached to an invoice ('{}' cannot)", line.category));
+            }
+        }
+        Ok(())
+    }
+    pub fn invoice_profit(&self, invoice: &Invoice) -> (i64, i64, i64) {
+        let revenue = invoice.subtotal();
+        let cogs = self.expenses.iter()
+            .filter(|e| !e.voided && e.invoice == Some(invoice.id))
+            .map(|e| {
+                let itc = if e.hst > 0 && e.claimable > 0 { (e.hst * e.claimable + 50) / 100 } else { 0 };
+                e.net + e.hst - itc
+            })
+            .sum::<i64>();
+        (revenue, cogs, revenue - cogs)
+    }
+    pub fn linked_vehicle_name(
+        &self,
+        customer: Option<u64>,
+        vehicle: Option<usize>,
+    ) -> String {
+        customer
+            .and_then(|id| self.customers.iter().find(|c| c.id == id))
+            .and_then(|c| vehicle.and_then(|index| c.vehicles.get(index)))
+            .map(|v| v.name.clone())
+            .unwrap_or_default()
+    }
     pub fn book_purchase(
         &mut self,
         mut e: Expense,
@@ -2051,6 +2448,8 @@ impl Data {
         if e.vendor.trim().is_empty() || lines.is_empty() {
             return Err("Enter vendor and purchase lines".into());
         }
+        self.validate_optional_customer_vehicle(e.customer, e.vehicle)?;
+        self.validate_invoice_attached_expense(&e, &lines)?;
         valid_date(&e.date)?;
         valid_date(&e.due)?;
         if e.paid {
@@ -2411,6 +2810,7 @@ impl Data {
         if !r.enabled || r.next_date.as_str() > asof {
             return Err("This recurring purchase is not due".into());
         }
+        self.validate_optional_customer_vehicle(r.customer, r.vehicle)?;
         let e = Expense {
             id: 0,
             vendor: r.vendor.clone(),
@@ -2422,7 +2822,7 @@ impl Data {
             claimable: r.claimable,
             paid: false,
             memo: format!("Recurring template {id}"),
-            voided: false,
+            voided: false, customer: r.customer, vehicle: r.vehicle, invoice: None,
         };
         self.book_purchase(
             e,
@@ -3363,6 +3763,8 @@ impl Data {
                 taxable: false,
                 hours: 0,
                 employee: String::new(),
+                vehicle: None,
+                service_package: None,
             }],
             discount: 0,
             rate: 0,
@@ -3374,81 +3776,5 @@ impl Data {
         self.ops.imported_openings.push(id);
         self.log(format!("Customer opening receivable · {}", money(amount)));
         Ok(())
-    }
-    pub fn statement_rows(
-        &self,
-        customer: u64,
-        vehicle: Option<usize>,
-    ) -> Vec<(String, String, String, i64)> {
-        let mut rows = vec![];
-        for i in self.invoices.iter().filter(|i| {
-            i.customer == customer
-                && i.status == "Posted"
-                && vehicle.map(|v| v == i.vehicle).unwrap_or(true)
-        }) {
-            rows.push((
-                i.date.clone(),
-                i.number.clone(),
-                "Invoice".into(),
-                i.total(),
-            ));
-            for p in self.payments.iter().filter(|p| p.invoice == i.id) {
-                rows.push((
-                    p.date.clone(),
-                    i.number.clone(),
-                    format!("Payment · {}", p.method),
-                    -p.amount,
-                ))
-            }
-            for a in self
-                .ops
-                .deposit_allocations
-                .iter()
-                .chain(self.ops.credit_allocations.iter())
-                .filter(|a| a.invoice == i.id)
-            {
-                rows.push((
-                    a.date.clone(),
-                    i.number.clone(),
-                    "Deposit / credit applied".into(),
-                    -a.amount,
-                ))
-            }
-            for x in
-                self.ops.interest.iter().filter(|x| {
-                    x.invoice == i.id && ["Posted", "Waived"].contains(&x.status.as_str())
-                })
-            {
-                rows.push((
-                    x.date.clone(),
-                    format!("INT-{}", x.id),
-                    "Interest charge".into(),
-                    x.amount,
-                ));
-                if x.status == "Waived" {
-                    rows.push((
-                        x.waived_date.clone(),
-                        format!("INT-{}", x.id),
-                        "Interest waived".into(),
-                        -x.amount,
-                    ))
-                }
-                for payment in self
-                    .ops
-                    .interest_payments
-                    .iter()
-                    .filter(|p| p.interest == x.id)
-                {
-                    rows.push((
-                        payment.date.clone(),
-                        format!("INT-{}", x.id),
-                        "Interest paid".into(),
-                        -payment.amount,
-                    ));
-                }
-            }
-        }
-        rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-        rows
     }
 }

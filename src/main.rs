@@ -10,6 +10,7 @@ mod remote_client;
 mod remote_invites;
 mod remote_host;
 mod runtime;
+mod statement;
 #[cfg(test)]
 mod scenarios;
 mod ui;

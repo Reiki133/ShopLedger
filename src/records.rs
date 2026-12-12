@@ -289,9 +289,11 @@ pub fn all(d: &Data) -> Vec<Record> {
                             i.number.clone(),
                             Target::Document(i.id),
                             format!(
-                                "{} {} {} {}",
+                                "{} {} subtotal {} HST {} total {} {}",
                                 d.customer(i.customer),
-                                d.vehicle_name(i),
+                                d.document_vehicles(i, true),
+                                money(i.subtotal()),
+                                money(i.hst()),
                                 money(i.total()),
                                 d.status(i)
                             ),
@@ -650,7 +652,7 @@ mod tests {
             claimable: 100,
             paid: false,
             memo: String::new(),
-            voided: false,
+            voided: false, customer: None, vehicle: None, invoice: None,
         });
         d.ops.deposits.push(Deposit {
             id: 3,

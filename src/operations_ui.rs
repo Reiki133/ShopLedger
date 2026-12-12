@@ -18,6 +18,7 @@ pub(super) struct PurchaseEdit {
     pub category: String,
     pub net: String,
     pub hst: String,
+    hst_manual: bool,
     pub claimable: i64,
 }
 impl Default for PurchaseEdit {
@@ -27,6 +28,7 @@ impl Default for PurchaseEdit {
             category: "Parts & supplies".into(),
             net: String::new(),
             hst: "0.00".into(),
+            hst_manual: false,
             claimable: 100,
         }
     }
@@ -63,6 +65,8 @@ pub(super) struct WorkState {
     pub party: u64,
     pub target: u64,
     pub action: String,
+    allocation: Option<FundsApplication>,
+    employee_card_name: String,
     pub amount: String,
     pub net: String,
     pub tax: String,
@@ -89,6 +93,7 @@ pub(super) struct WorkState {
     pub reminder: bool,
     pub vendor: Vendor,
     pub recurring: Recurring,
+    recurring_hst_manual: bool,
     pub asset: Asset,
     pub purchase_lines: Vec<PurchaseEdit>,
     pub bank_tab: usize,
@@ -110,6 +115,7 @@ pub(super) struct WorkState {
     pub confirmed_import: bool,
     pub purchase_filter: String,
     pub purchase_sort: usize,
+    pub purchase_tab: usize,
     pub purchase_compact: bool,
     pub restore_path: String,
     pub restore_confirm: bool,
@@ -124,6 +130,7 @@ pub(super) struct WorkState {
     chart_drafts: BTreeMap<String, Account>,
     chart_form: Option<ChartForm>,
     chart_ledger: Option<String>,
+    chart_ledger_through: bool,
     chart_split: Option<(usize, usize)>,
     pub rate_date: String,
     pub rate: String,
@@ -157,6 +164,8 @@ pub(super) struct WorkView {
     party: u64,
     target: u64,
     action: String,
+    allocation: Option<FundsApplication>,
+    employee_card_name: String,
     amount: String,
     net: String,
     tax: String,
@@ -177,6 +186,7 @@ pub(super) struct WorkView {
     reminder: bool,
     vendor: Vendor,
     recurring: Recurring,
+    recurring_hst_manual: bool,
     asset: Asset,
     purchase_lines: Vec<PurchaseEdit>,
     bank_tab: usize,
@@ -198,6 +208,7 @@ pub(super) struct WorkView {
     confirmed_import: bool,
     purchase_filter: String,
     purchase_sort: usize,
+    purchase_tab: usize,
     purchase_compact: bool,
     restore_path: String,
     restore_confirm: bool,
@@ -212,6 +223,7 @@ pub(super) struct WorkView {
     chart_drafts: BTreeMap<String, Account>,
     chart_form: Option<ChartForm>,
     chart_ledger: Option<String>,
+    chart_ledger_through: bool,
     chart_split: Option<(usize, usize)>,
     rate_date: String,
     rate: String,
@@ -227,6 +239,21 @@ pub(super) struct WorkView {
     policy_auto: bool,
     policy_approved: bool,
 }
+#[derive(Clone)]
+enum FundsParty {
+    Customer(u64),
+    Supplier(String),
+}
+
+#[derive(Clone)]
+struct FundsApplication {
+    party: FundsParty,
+    source: Option<(&'static str, u64)>,
+    document: Option<u64>,
+    fixed_document: bool,
+    back: String,
+}
+
 impl WorkState {
     pub(super) fn view(&self) -> WorkView {
         WorkView {
@@ -241,6 +268,8 @@ impl WorkState {
             party: self.party.clone(),
             target: self.target.clone(),
             action: self.action.clone(),
+            allocation: self.allocation.clone(),
+            employee_card_name: self.employee_card_name.clone(),
             amount: self.amount.clone(),
             net: self.net.clone(),
             tax: self.tax.clone(),
@@ -261,6 +290,7 @@ impl WorkState {
             reminder: self.reminder.clone(),
             vendor: self.vendor.clone(),
             recurring: self.recurring.clone(),
+            recurring_hst_manual: self.recurring_hst_manual,
             asset: self.asset.clone(),
             purchase_lines: self.purchase_lines.clone(),
             bank_tab: self.bank_tab.clone(),
@@ -282,6 +312,7 @@ impl WorkState {
             confirmed_import: self.confirmed_import.clone(),
             purchase_filter: self.purchase_filter.clone(),
             purchase_sort: self.purchase_sort.clone(),
+            purchase_tab: self.purchase_tab.clone(),
             purchase_compact: self.purchase_compact.clone(),
             restore_path: self.restore_path.clone(),
             restore_confirm: self.restore_confirm.clone(),
@@ -296,6 +327,7 @@ impl WorkState {
             chart_drafts: self.chart_drafts.clone(),
             chart_form: self.chart_form.clone(),
             chart_ledger: self.chart_ledger.clone(),
+            chart_ledger_through: self.chart_ledger_through,
             chart_split: self.chart_split,
             rate_date: self.rate_date.clone(),
             rate: self.rate.clone(),
@@ -324,6 +356,8 @@ impl WorkState {
         self.party = view.party.clone();
         self.target = view.target.clone();
         self.action = view.action.clone();
+        self.allocation = view.allocation.clone();
+        self.employee_card_name = view.employee_card_name.clone();
         self.amount = view.amount.clone();
         self.net = view.net.clone();
         self.tax = view.tax.clone();
@@ -344,6 +378,7 @@ impl WorkState {
         self.reminder = view.reminder.clone();
         self.vendor = view.vendor.clone();
         self.recurring = view.recurring.clone();
+        self.recurring_hst_manual = view.recurring_hst_manual;
         self.asset = view.asset.clone();
         self.purchase_lines = view.purchase_lines.clone();
         self.bank_tab = view.bank_tab.clone();
@@ -365,6 +400,7 @@ impl WorkState {
         self.confirmed_import = view.confirmed_import.clone();
         self.purchase_filter = view.purchase_filter.clone();
         self.purchase_sort = view.purchase_sort.clone();
+        self.purchase_tab = view.purchase_tab.clone();
         self.purchase_compact = view.purchase_compact.clone();
         self.restore_path = view.restore_path.clone();
         self.restore_confirm = view.restore_confirm.clone();
@@ -379,6 +415,7 @@ impl WorkState {
         self.chart_drafts = view.chart_drafts.clone();
         self.chart_form = view.chart_form.clone();
         self.chart_ledger = view.chart_ledger.clone();
+        self.chart_ledger_through = view.chart_ledger_through;
         self.chart_split = view.chart_split;
         self.rate_date = view.rate_date.clone();
         self.rate = view.rate.clone();
@@ -410,6 +447,8 @@ impl Default for WorkState {
             party: 0,
             target: 0,
             action: String::new(),
+            allocation: None,
+            employee_card_name: String::new(),
             amount: String::new(),
             net: String::new(),
             tax: String::new(),
@@ -443,13 +482,14 @@ impl Default for WorkState {
                 enabled: true,
                 ..Default::default()
             },
+            recurring_hst_manual: false,
             asset: Asset {
                 date: today(),
                 months: 60,
                 ..Default::default()
             },
             purchase_lines: vec![PurchaseEdit::default()],
-            bank_tab: 0,
+            bank_tab: 1,
             bank_unmatched_only: true,
             bank_row: 0,
             ledger_entry: 0,
@@ -468,6 +508,7 @@ impl Default for WorkState {
             confirmed_import: false,
             purchase_filter: "All bills".into(),
             purchase_sort: 0,
+            purchase_tab: 1,
             purchase_compact: false,
             restore_path: String::new(),
             restore_confirm: false,
@@ -488,6 +529,7 @@ impl Default for WorkState {
             chart_drafts: BTreeMap::new(),
             chart_form: None,
             chart_ledger: None,
+            chart_ledger_through: false,
             chart_split: None,
             rate_date: today(),
             rate: "13.00".into(),
@@ -690,6 +732,13 @@ impl ShopApp {
             ui,
             "Each business has its own ledger, customers, settings, attachments, and backups.",
         );
+        table_export(ui, "companies", || {
+            let mut rows = export_header(&["Company", "Entity", "Archived"]);
+            for c in &self.work.companies.companies {
+                rows.push(vec![c.name.clone(), c.entity.clone(), c.archived.to_string()]);
+            }
+            rows
+        });
         for c in self.work.companies.companies.clone() {
             card().show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -970,7 +1019,7 @@ impl ShopApp {
             {
                 muted(
                     ui,
-                    "Add employees under Settings > Billing & operations > Employees.",
+                    "Add employees under Work > Employees > Roster.",
                 );
             }
             for (index, line) in invoice.lines.iter().enumerate() {
@@ -1110,6 +1159,8 @@ impl ShopApp {
                 taxable: l.taxable,
                 hours: format!("{:.2}", l.hours as f64 / 100.),
                 employee: l.employee.clone(),
+                vehicle: l.vehicle,
+                service_package: l.service_package.clone(),
                 billed_hours_override: l.category == "Labour" && l.hours > 0,
             })
             .collect();
@@ -1117,31 +1168,148 @@ impl ShopApp {
         self.dialog = "invoice".into()
     }
     pub(super) fn available_funds(&mut self, ui: &mut Ui, i: &Invoice) {
-        let deposits = self
-            .d
-            .ops
-            .deposits
-            .iter()
-            .filter(|x| x.customer == i.customer && self.d.deposit_available(x.id) > 0)
-            .map(|x| ("Deposit", x.id, self.d.deposit_available(x.id)))
-            .chain(
-                self.d
-                    .ops
-                    .credits
-                    .iter()
-                    .filter(|x| x.customer == i.customer && self.d.credit_available(x.id) > 0)
-                    .map(|x| ("Credit", x.id, self.d.credit_available(x.id))),
-            )
-            .collect::<Vec<_>>();
-        for (kind, id, available) in deposits {
-            ui.horizontal(|ui| {
-                ui.label(format!("{kind} {id} available · {}", money(available)));
-                if self.d.balance(i) > 0 && ui.button("Apply to this invoice").clicked() {
-                    let amount = available.min(self.d.balance(i));
-                    self.commit(|d| d.apply_customer_funds(kind, id, i.id, amount, &today()));
+        let available = self.d.customer_deposit(i.customer) + self.d.customer_credit(i.customer);
+        if self.d.balance(i) > 0 && available > 0 {
+            card().fill(pale_color()).show(ui, |ui| {
+                ui.label(RichText::new(format!("{} available to put toward this invoice", money(available))).strong());
+                if primary(ui, "Apply deposit or credit").clicked() {
+                    self.start_funds_application(FundsParty::Customer(i.customer), Some(i.id));
                 }
             });
         }
+    }
+
+    pub(super) fn apply_customer_balance(&mut self, customer: u64) {
+        self.start_funds_application(FundsParty::Customer(customer), None);
+    }
+
+    fn start_funds_application(&mut self, party: FundsParty, document: Option<u64>) {
+        let back = self.dialog.clone();
+        self.open_money("Apply funds", 0, 0, 0);
+        self.work.amount.clear();
+        self.work.allocation = Some(FundsApplication {
+            party, source: None, document, fixed_document: document.is_some(), back,
+        });
+    }
+
+    fn apply_funds_form(&mut self, ui: &mut Ui, mut form: FundsApplication) {
+        let supplier = matches!(form.party, FundsParty::Supplier(_));
+        let document_kind = if supplier { "bill" } else { "invoice" };
+        let mut sources = Vec::new();
+        let mut documents = Vec::new();
+        let name = match &form.party {
+            FundsParty::Customer(id) => {
+                sources.extend(self.d.ops.deposits.iter().filter(|x| x.customer == *id).map(|x| {
+                    (("Deposit", x.id), format!("{} DEP-{}", if x.kind.is_empty() { "Deposit" } else { &x.kind }, x.id), x.date.clone(), self.d.deposit_available(x.id))
+                }));
+                sources.extend(self.d.ops.credits.iter().filter(|x| x.customer == *id).map(|x| {
+                    (("Credit", x.id), format!("Credit CR-{}", x.id), x.date.clone(), self.d.credit_available(x.id))
+                }));
+                documents.extend(self.d.invoices.iter().filter(|x| x.customer == *id && !self.d.is_estimate(x)).map(|x| {
+                    (x.id, x.number.clone(), x.date.clone(), x.due.clone(), self.d.balance(x))
+                }));
+                self.d.customer(*id)
+            }
+            FundsParty::Supplier(name) => {
+                sources.extend(self.d.ops.vendor_credits.iter().filter(|x| &x.vendor == name).map(|x| {
+                    (("Credit", x.id), format!("Credit VCR-{}", x.id), x.date.clone(), self.d.vendor_credit_available(x.id))
+                }));
+                documents.extend(self.d.expenses.iter().filter(|x| &x.vendor == name).map(|x| {
+                    (x.id, format!("EXP-{}", x.id), x.date.clone(), x.due.clone(), self.d.bill_balance(x))
+                }));
+                name.clone()
+            }
+        };
+        sources.retain(|x| x.3 > 0);
+        documents.retain(|x| x.4 > 0);
+        documents.sort_by(|a, b| a.3.cmp(&b.3).then(a.0.cmp(&b.0)));
+        ui.label(RichText::new(if supplier { "Apply supplier credit" } else { "Apply deposit or credit" }).size(23.).strong());
+        ui.label(name);
+        muted(ui, &format!("Use money already on this account to reduce a {document_kind} balance. No new payment is recorded."));
+        let prior = (form.source, form.document);
+        if sources.len() == 1 { form.source = Some(sources[0].0); }
+        if !form.fixed_document && documents.len() == 1 { form.document = Some(documents[0].0); }
+        let source_label = |x: &(_, String, String, i64)| format!("{} · {} · {} available", x.1, x.2, money(x.3));
+        let document_label = |x: &(_, String, String, String, i64)| format!("{} · due {} · {} owing", x.1, x.3, money(x.4));
+        ui.label(if supplier { "1. Choose a credit" } else { "1. Choose a deposit or credit" });
+        ComboBox::from_id_salt("apply_source")
+            .selected_text(sources.iter().find(|x| Some(x.0) == form.source).map(source_label)
+                .unwrap_or_else(|| "Select available funds".into()))
+            .show_ui(ui, |ui| {
+                for x in &sources { ui.selectable_value(&mut form.source, Some(x.0), source_label(x)); }
+            });
+        ui.label(format!("2. Choose the {document_kind} to pay down"));
+        let selected_doc = documents.iter().find(|x| Some(x.0) == form.document).map(document_label);
+        if form.fixed_document {
+            ui.label(selected_doc.unwrap_or_else(|| format!("This {document_kind} has no balance to pay.")));
+        } else {
+            ComboBox::from_id_salt("apply_document").selected_text(selected_doc.unwrap_or_else(|| format!("Select an unpaid {document_kind}")))
+                .show_ui(ui, |ui| {
+                    for x in &documents { ui.selectable_value(&mut form.document, Some(x.0), document_label(x)); }
+                });
+        }
+        let source = sources.iter().find(|x| Some(x.0) == form.source);
+        let document = documents.iter().find(|x| Some(x.0) == form.document);
+        let maximum = source.zip(document).map_or(0, |(s, d)| s.3.min(d.4));
+        if prior != (form.source, form.document) {
+            self.work.amount = if maximum > 0 { decimal(maximum) } else { String::new() };
+        }
+        if sources.is_empty() || documents.is_empty() {
+            muted(ui, &format!("You need available funds and an unpaid {document_kind} before you can apply anything."));
+        }
+        field(ui, "3. Amount to apply ($)", &mut self.work.amount);
+        field(ui, "Application date (YYYY-MM-DD)", &mut self.work.date);
+        let amount = cents(&self.work.amount).ok().filter(|n| *n > 0 && *n <= maximum);
+        if let Some((source, document)) = source.zip(document) {
+            muted(ui, &format!("You can apply up to {}.", money(maximum)));
+            if let Some(n) = amount {
+                report_row(ui, &format!("{document_kind} balance after applying"), document.4 - n, true);
+                report_row(ui, "Available from this deposit or credit afterward", source.3 - n, false);
+            }
+        }
+        if self.protect(&self.work.date) {
+            ui.checkbox(&mut self.unlock, "Confirm entry into the locked period (logged)");
+        }
+        self.work.allocation = Some(form.clone());
+        ui.horizontal_wrapped(|ui| {
+            if maximum > 0 && primary(ui, "Confirm and apply").clicked() {
+                let (Some(n), Some(source), Some(document)) = (amount, source, document) else {
+                    self.error = format!("Enter an amount greater than zero and no more than {}.", money(maximum));
+                    return;
+                };
+                let date = self.work.date.clone();
+                if !date_valid(&date) || date < source.2 || date < document.2 {
+                    self.error = "Enter a valid date on or after both transaction dates.".into();
+                    return;
+                }
+                if self.protect(&date) {
+                    self.error = "Confirm the locked-period entry first.".into();
+                    return;
+                }
+                let unlock = self.unlock;
+                self.commit(|d| {
+                    if unlock { d.log("Locked-period funds application confirmed"); }
+                    if supplier { d.apply_vendor_credit(source.0.1, document.0, n, &date) }
+                    else { d.apply_customer_funds(source.0.0, source.0.1, document.0, n, &date) }
+                });
+                if self.error.is_empty() {
+                    self.notice = format!("Applied {} to {}.", money(n), document.1);
+                    if form.back == "detail" {
+                        self.payment = decimal(document.4 - n);
+                    }
+                    self.finish_funds_application();
+                }
+            }
+            if ui.button("Cancel").clicked() { self.finish_funds_application(); }
+        });
+    }
+
+    pub(super) fn finish_funds_application(&mut self) -> bool {
+        let Some(form) = self.work.allocation.take() else { return false; };
+        self.dialog = form.back;
+        self.unlock = false;
+        self.error.clear();
+        true
     }
     pub(super) fn operations(&mut self, ui: &mut Ui) {
         if !self.d.settings.lock_date.is_empty() {
@@ -1159,8 +1327,6 @@ impl ShopApp {
         ui.horizontal_wrapped(|ui| {
             for (k, n) in [
                 "Customer funds",
-                "Suppliers",
-                "Recurring bills",
                 "Fixed assets",
                 "Interest",
                 "Imports & recovery",
@@ -1175,15 +1341,14 @@ impl ShopApp {
         ui.add_space(16.);
         match self.work.tab {
             0 => self.customer_funds(ui),
-            1 => self.vendor_panel(ui),
-            2 => self.recurring_panel(ui),
-            3 => self.assets_panel(ui),
-            4 => self.interest_panel(ui),
-            5 => self.import_recovery(ui),
+            1 => self.assets_panel(ui),
+            2 => self.interest_panel(ui),
+            3 => self.import_recovery(ui),
             _ => self.company_controls(ui),
         }
     }
-    fn open_money(&mut self, action: &str, target: u64, party: u64, amount: i64) {
+    pub(super) fn open_money(&mut self, action: &str, target: u64, party: u64, amount: i64) {
+        self.work.allocation = None;
         self.work.action = action.into();
         self.work.target = target;
         self.work.party = party;
@@ -1222,6 +1387,31 @@ impl ShopApp {
             }
         });
         ui.add_space(12.);
+        ui.label("Customer balances");
+        table_export(ui, "customer-funds", || {
+            let mut rows = export_header(&["Customer", "Owes", "Credit", "Deposits"]);
+            for c in &self.d.customers {
+                rows.push(vec![c.name.clone(), decimal(self.d.customer_due(c.id)),
+                    decimal(self.d.customer_credit(c.id)), decimal(self.d.customer_deposit(c.id))]);
+            }
+            rows
+        });
+        ui.label("Available deposits and credit notes");
+        table_export(ui, "customer-deposits-and-credits", || {
+            let mut rows = export_header(&["Customer", "Reference", "Date", "Available"]);
+            for c in &self.d.customers {
+                for d in self.d.ops.deposits.iter().filter(|d| d.customer == c.id) {
+                    let available = self.d.deposit_available(d.id);
+                    if available > 0 {
+                        rows.push(vec![c.name.clone(), format!("DEP-{}", d.id), d.date.clone(), decimal(available)]);
+                    }
+                }
+                for cr in self.d.ops.credits.iter().filter(|cr| cr.customer == c.id) {
+                    rows.push(vec![c.name.clone(), format!("CR-{}", cr.id), cr.date.clone(), decimal(self.d.credit_available(cr.id))]);
+                }
+            }
+            rows
+        });
         for c in self.d.customers.clone() {
             let debt = self.d.customer_due(c.id);
             let credit = self.d.customer_credit(c.id);
@@ -1321,6 +1511,10 @@ impl ShopApp {
     }
     pub(super) fn money_form(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 630.);
+        if let Some(form) = self.work.allocation.clone() {
+            self.apply_funds_form(ui, form);
+            return;
+        }
         ui.label(RichText::new(&self.work.action).size(23.).strong());
         if self.work.action == "Customer deposit" || self.work.action == "Taxable prepayment" {
             customer_combo(ui, &self.d, &mut self.work.party, "deposit_customer");
@@ -1421,18 +1615,19 @@ impl ShopApp {
     fn prepare_text_document(&mut self, name: &str, lines: Vec<String>, email: &str) {
         let p = self.output().join(format!("{}.pdf", safe_filename(name)));
         match pdf::write_pages(&p, &lines) {
-            Ok(()) => {
-                self.work.document = Some(p);
-                self.work.document_text = lines;
-                self.work.document_title = name.into();
-                self.work.email_subject = format!("{} · {name}", self.d.settings.shop);
-                self.work.email_to = email.into();
-                self.work.printers = printers();
-                self.work.printer = self.work.printers.default.clone();
-                self.dialog = "print".into()
-            }
+            Ok(()) => self.prepare_print_dialog(p, name, lines, email),
             Err(e) => self.error = e,
         }
+    }
+    fn prepare_print_dialog(&mut self, path: PathBuf, name: &str, lines: Vec<String>, email: &str) {
+        self.work.document = Some(path);
+        self.work.document_text = lines;
+        self.work.document_title = name.into();
+        self.work.email_subject = format!("{} · {name}", self.d.settings.shop);
+        self.work.email_to = email.into();
+        self.work.printers = printers();
+        self.work.printer = self.work.printers.default.clone();
+        self.dialog = "print".into();
     }
     pub(super) fn print_form(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 780.);
@@ -1593,7 +1788,11 @@ impl ShopApp {
     }
     pub(super) fn statement_form(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 860.);
+        let previous_customer = self.work.party;
         customer_combo(ui, &self.d, &mut self.work.party, "statement_customer");
+        if previous_customer != self.work.party {
+            self.work.statement_vehicle = None;
+        }
         if self.work.party == 0 {
             muted(ui, "Choose a customer to preview their balance and create a statement.");
             return;
@@ -1629,55 +1828,63 @@ impl ShopApp {
             ui.colored_label(orange_color(), "Choose valid report dates");
             return;
         }
-        let rows = self
-            .d
-            .statement_rows(self.work.party, self.work.statement_vehicle);
-        let opening = rows
-            .iter()
-            .filter(|r| r.0 < self.from)
-            .map(|r| r.3)
-            .sum::<i64>();
-        let mut balance = opening;
-        let mut lines = vec![
-            self.d.settings.shop.clone(),
-            if self.work.reminder {
-                "PAYMENT REMINDER"
-            } else {
-                "CUSTOMER STATEMENT"
+        let statement = crate::statement::Statement::new(
+            &self.d, self.work.party, self.work.statement_vehicle, &self.from, &self.to,
+        );
+        let customer = self.d.customer(statement.customer);
+        table_export(ui, "customer-statement", || {
+            let mut out = export_header(&["Customer", "Item reference", "Date", "Detail", "Charge", "Net applied", "Remaining due", "Application amount"]);
+            out.push(vec![customer.clone(), String::new(), statement.from.clone(), "Opening balance".into(), String::new(), String::new(), decimal(statement.opening), String::new()]);
+            for item in &statement.items {
+                out.push(vec![customer.clone(), item.reference.clone(), item.date.clone(), item.kind.into(),
+                    decimal(item.charge), decimal(item.applied()), decimal(item.remaining()), String::new()]);
+                for a in &item.applications {
+                    out.push(vec![customer.clone(), item.reference.clone(), a.date.clone(), a.description.clone(),
+                        String::new(), String::new(), String::new(), decimal(a.amount)]);
+                }
             }
-            .into(),
-            self.d.customer(self.work.party),
-            format!("Period: {} to {}", self.from, self.to),
-            format!("Opening balance: {}", money(opening)),
-            String::new(),
-        ];
-        if self.work.reminder {
-            lines.push("Please review the outstanding balance below and contact us to arrange payment. Thank you.".into());
-        }
-        report_row(ui, "Opening balance", opening, true);
-        for (date, reference, memo, amount) in rows
-            .into_iter()
-            .filter(|r| r.0 >= self.from && r.0 <= self.to)
-        {
-            balance += amount;
-            ui.horizontal(|ui| {
-                ui.label(&date);
-                ui.label(&reference);
-                ui.label(&memo);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(money(amount));
-                });
+            out.push(vec![customer.clone(), String::new(), statement.to.clone(), "Closing balance".into(), String::new(), String::new(), decimal(statement.closing), String::new()]);
+            out
+        });
+        report_row(ui, "Opening balance", statement.opening, true);
+        if statement.items.is_empty() {
+            muted(ui, "No activity or outstanding items for this period.");
+        } else {
+            ScrollArea::horizontal().id_salt("statement_items").show(ui, |ui| {
+                let widths = [104., 269., 131., 148., 129.];
+                let amounts = [2, 3, 4];
+                chart_table_header(ui, &widths, crate::statement::HEADERS, &amounts);
+                let row = |ui: &mut Ui, cells: [String; 5], summary: bool| {
+                    chart_table_row(ui, &widths, &amounts, summary.then(chart_section_fill), |col, ui| {
+                        if cells[col].is_empty() {
+                            return;
+                        }
+                        if !summary && col < 2 {
+                            ui.add_space(8.);
+                        }
+                        let mut text = RichText::new(&cells[col]).size(13.);
+                        if summary {
+                            text = text.strong().color(ink());
+                        }
+                        ui.add(Label::new(text).truncate()).on_hover_text(&cells[col]);
+                    });
+                };
+                for item in &statement.items {
+                    row(ui, item.summary_cells(), true);
+                    for activity in &item.applications {
+                        row(ui, activity.cells(), false);
+                    }
+                }
             });
-            lines.push(format!("{date} {reference} {memo} {}", money(amount)));
         }
         ui.separator();
-        report_row(ui, "Closing balance", balance, true);
-        lines.push(format!("Closing balance: {}", money(balance)));
-        lines.push(format!(
-            "Unapplied deposits: {} · credits: {}",
-            money(self.d.customer_deposit(self.work.party)),
-            money(self.d.customer_credit(self.work.party))
-        ));
+        report_row(ui, "Closing balance", statement.closing, true);
+        for note in crate::statement::ACTIVITY_NOTES {
+            muted(ui, note);
+        }
+        if statement.vehicle.is_some() {
+            muted(ui, "Matching invoices show their full balance, including work on other vehicles.");
+        }
         let email = self
             .d
             .customers
@@ -1695,24 +1902,27 @@ impl ShopApp {
                 },
                 self.work.party
             );
-            self.prepare_text_document(&title, lines, &email);
+            let scope = statement.vehicle.map_or("all".into(), |v| format!("vehicle-{v}"));
+            let path = self.output().join(format!("{title}-{}-{}-{scope}.pdf", statement.from, statement.to));
+            match pdf::customer_statement(&self.d, &statement, self.work.reminder, &path) {
+                Ok(()) => self.prepare_print_dialog(path, &title, vec![customer,
+                    format!("Period: {} to {}", statement.from, statement.to),
+                    format!("Closing balance: {}", money(statement.closing))], &email),
+                Err(e) => self.error = e,
+            }
         }
     }
     pub(super) fn purchase_toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Suppliers").clicked() {
-                self.page = 9;
-                self.work.tab = 1;
-            }
-            if ui.button("Recurring bills & renewal alerts").clicked() {
-                self.page = 9;
-                self.work.tab = 2;
+            for (tab, label) in [(1, "Suppliers"), (0, "Bills"), (2, "Recurring bills")] {
+                ui.selectable_value(&mut self.work.purchase_tab, tab, label);
             }
             if ui.button("Fixed assets").clicked() {
                 self.page = 9;
-                self.work.tab = 3;
+                self.work.tab = 1;
             }
         });
+        ui.add_space(12.);
     }
     pub(super) fn purchase_editor(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 870.);
@@ -1780,15 +1990,17 @@ impl ShopApp {
         if self.expense.paid {
             account_combo(ui, &self.d, &mut self.work.account, "purchase_bank", true);
         }
+        expense_customer_vehicle_combos(
+            ui,
+            &self.d,
+            &mut self.expense.customer,
+            &mut self.expense.vehicle,
+            "purchase_link",
+        );
+        expense_invoice_combo(ui, &self.d, &mut self.expense);
         ui.separator();
-        let accounts = self
-            .d
-            .ops
-            .accounts
-            .iter()
-            .filter(|a| a.active && a.kind == "Expense")
-            .map(|a| a.name.clone())
-            .collect::<Vec<_>>();
+        let cogs_only = self.expense.invoice.is_some();
+        let rate = date_valid(&self.expense.date).then(|| self.d.tax_rate(&self.expense.date));
         let mut remove = None;
         for (k, l) in self.work.purchase_lines.iter_mut().enumerate() {
             ui.push_id(k, |ui| {
@@ -1798,25 +2010,22 @@ impl ShopApp {
                             .hint_text("Purchase description / part")
                             .desired_width(f32::INFINITY),
                     );
-                    ui.horizontal(|ui| {
-                        ComboBox::from_id_salt("purchase_cat")
-                            .selected_text(&l.category)
-                            .show_ui(ui, |ui| {
-                                for a in &accounts {
-                                    ui.selectable_value(&mut l.category, a.clone(), a);
-                                }
-                            });
+                    ui.horizontal_wrapped(|ui| {
+                        if cogs_only {
+                            cogs_account_combo(ui, &self.d, &mut l.category, "purchase_cat");
+                        } else {
+                            expense_account_combo(ui, &self.d, &mut l.category, "purchase_cat");
+                        }
                         ui.label("Net $");
                         ui.add(TextEdit::singleline(&mut l.net).desired_width(90.));
+                        l.refresh_hst(rate);
                         ui.label("HST $");
-                        ui.add(TextEdit::singleline(&mut l.hst).desired_width(90.));
-                        if ui.small_button("13%").clicked() {
-                            if let Ok(n) = cents(&l.net) {
-                                l.hst = format!(
-                                    "{:.2}",
-                                    tax(n, self.d.tax_rate(&self.expense.date)) as f64 / 100.
-                                );
-                            }
+                        if ui.add(TextEdit::singleline(&mut l.hst).desired_width(90.)).changed() {
+                            l.hst_manual = true;
+                        }
+                        if l.hst_manual && ui.small_button("Use auto HST").clicked() {
+                            l.hst_manual = false;
+                            l.refresh_hst(rate);
                         }
                         ui.label("ITC");
                         ui.add(DragValue::new(&mut l.claimable).range(0..=100).suffix("%"));
@@ -1859,6 +2068,7 @@ impl ShopApp {
                 .purchase_lines
                 .iter()
                 .map(|l| {
+                    validate_expense_account(&self.d, &l.category)?;
                     Ok(PurchaseLine {
                         expense: 0,
                         description: l.description.clone(),
@@ -1907,8 +2117,42 @@ impl ShopApp {
                 .strong(),
         );
         ui.label(format!("{} · due {}", e.date, e.due));
+        let linked_customer = self.d.linked_customer_name(e.customer);
+        if !linked_customer.is_empty() {
+            let linked_vehicle = self.d.linked_vehicle_name(e.customer, e.vehicle);
+            if linked_vehicle.is_empty() {
+                ui.label(format!("Customer: {linked_customer}"));
+            } else {
+                ui.label(format!("Customer: {linked_customer} · Vehicle: {linked_vehicle}"));
+            }
+        }
+        let linked_invoice = self.d.linked_invoice_number(e.invoice);
+        if !linked_invoice.is_empty() {
+            if ui.link(format!("Invoice: {linked_invoice}")).clicked() {
+                if let Some(invoice) = e.invoice {
+                    self.open_record(crate::records::Target::Document(invoice), false);
+                }
+            }
+        }
         report_row(ui, "Total", e.net + e.hst, true);
         report_row(ui, "Unpaid balance", self.d.bill_balance(&e), true);
+        let credit = self.supplier_available_credit(&e.vendor);
+        if self.d.bill_balance(&e) > 0 && credit > 0 && account_next_step(ui,
+            &format!("{} in supplier credit is available to put toward this bill.", money(credit)),
+            Some("Apply supplier credit"),
+        ) {
+            self.start_funds_application(FundsParty::Supplier(e.vendor.clone()), Some(e.id));
+        }
+        table_export(ui, "purchase-lines", || {
+            let mut rows = export_header(&["Supplier", "Bill", "Customer", "Vehicle", "Description", "Account", "Net", "HST", "Claimable %"]);
+            for l in self.d.ops.purchase_lines.iter().filter(|l| l.expense == e.id) {
+                rows.push(vec![e.vendor.clone(), format!("EXP-{}", e.id),
+                    self.d.linked_customer_name(e.customer), self.d.linked_vehicle_name(e.customer, e.vehicle),
+                    l.description.clone(), l.category.clone(),
+                    decimal(l.net), decimal(l.hst), l.claimable.to_string()]);
+            }
+            rows
+        });
         for l in self
             .d
             .ops
@@ -1989,30 +2233,6 @@ impl ShopApp {
                 }
             }
         });
-        for credit in self
-            .d
-            .ops
-            .vendor_credits
-            .clone()
-            .into_iter()
-            .filter(|c| c.vendor == e.vendor && self.d.vendor_credit_available(c.id) > 0)
-            .collect::<Vec<_>>()
-        {
-            ui.horizontal(|ui| {
-                ui.label(format!(
-                    "Supplier credit {} available {}",
-                    credit.id,
-                    money(self.d.vendor_credit_available(credit.id))
-                ));
-                if self.d.bill_balance(&e) > 0 && ui.button("Apply supplier credit").clicked() {
-                    let n = self
-                        .d
-                        .vendor_credit_available(credit.id)
-                        .min(self.d.bill_balance(&e));
-                    self.commit(|d| d.apply_vendor_credit(credit.id, e.id, n, &today()));
-                }
-            });
-        }
         for p in self
             .d
             .ops
@@ -2073,66 +2293,98 @@ impl ShopApp {
             });
         }
     }
-    fn vendor_panel(&mut self, ui: &mut Ui) {
-        if primary(ui, "+ Add supplier").clicked() {
-            self.work.vendor = Vendor {
-                category: "Parts & supplies".into(),
-                ..Default::default()
-            };
-            self.dialog = "vendor".into();
-        }
-        for v in self.d.ops.vendors.clone() {
-            card().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&v.name).size(18.).strong());
-                    ui.label(&v.phone);
-                    ui.label(&v.email);
-                    if let Some(terms) = self
-                        .d
-                        .payment_terms(v.payment_terms_id.or(self.d.ops.default_vendor_terms_id))
-                    {
-                        ui.label(RichText::new(format!("Terms: {}", terms.name)).color(muted_color()));
-                    }
-                    if ui.button("Edit").clicked() {
-                        self.work.vendor = v.clone();
-                        self.workspace_tab = 0;
-                        self.dialog = "vendor".into()
-                    }
-                });
-                let balance = self
-                    .d
-                    .expenses
-                    .iter()
-                    .filter(|e| e.vendor == v.name)
-                    .map(|e| self.d.bill_balance(e))
-                    .sum();
-                report_row(ui, "Bills owing", balance, false);
-                for e in self
-                    .d
-                    .expenses
-                    .clone()
-                    .into_iter()
-                    .filter(|e| e.vendor == v.name)
-                {
-                    if ui
-                        .link(format!(
-                            "EXP-{} · {} · {}",
-                            e.id,
-                            e.date,
-                            money(e.net + e.hst)
-                        ))
-                        .clicked()
-                    {
-                        self.work.target = e.id;
-                        self.dialog = "purchase_detail".into()
-                    }
+    fn supplier_available_credit(&self, name: &str) -> i64 {
+        self.d.ops.vendor_credits.iter().filter(|c| c.vendor == name)
+            .map(|c| self.d.vendor_credit_available(c.id)).sum()
+    }
+
+    fn start_supplier_bill(&mut self, vendor: &Vendor) {
+        let category = if vendor.category.trim().is_empty() { "Parts & supplies".into() } else { vendor.category.clone() };
+        self.new_expense();
+        self.expense.vendor = vendor.name.clone();
+        self.expense.due = self.d.vendor_due_date(&vendor.name, &self.expense.date);
+        self.expense.paid = false;
+        self.expense.category = category.clone();
+        if let Some(line) = self.work.purchase_lines.first_mut() { line.category = category; }
+    }
+
+    pub(super) fn new_supplier(&mut self) {
+        self.work.vendor = Vendor { category: "Parts & supplies".into(), ..Default::default() };
+        self.workspace_tab = 0;
+        self.dialog = "vendor".into();
+    }
+
+    pub(super) fn vendor_panel(&mut self, ui: &mut Ui) {
+        let key = Id::new(("supplier_directory", self.active_tab_id(), &self.work.companies.active));
+        let (mut filter, mut sort) = ui.data(|d| d.get_temp::<(usize, usize)>(key)).unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Show");
+            for (index, label) in ["All suppliers", "Open balances", "With credits"].into_iter().enumerate() {
+                ui.selectable_value(&mut filter, index, label);
+            }
+            ui.separator();
+            ui.label("Sort");
+            let options = ["Name A–Z", "Balance high", "Recent activity"];
+            ComboBox::from_id_salt("supplier_sort").selected_text(options[sort]).show_ui(ui, |ui| {
+                for (index, label) in options.into_iter().enumerate() {
+                    ui.selectable_value(&mut sort, index, label);
                 }
             });
-            ui.add_space(10.);
+        });
+        ui.data_mut(|d| d.insert_temp(key, (filter, sort)));
+        let mut vendors = self.d.ops.vendors.iter()
+            .filter(|v| wild_match(&self.search, &format!("{} {} {} {} {}", v.name, v.phone, v.email, v.address, v.category)))
+            .map(|v| {
+                let (mut balance, mut recent) = (0_i64, "");
+                for e in self.d.expenses.iter().filter(|e| e.vendor == v.name) {
+                    balance += self.d.bill_balance(e);
+                    recent = recent.max(&e.date);
+                }
+                (v.clone(), balance, self.supplier_available_credit(&v.name), recent.to_owned())
+            })
+            .filter(|(_, balance, credit, _)| (filter != 1 || *balance > 0) && (filter != 2 || *credit > 0))
+            .collect::<Vec<_>>();
+        vendors.sort_by(|a, b| match sort {
+            1 => b.1.cmp(&a.1),
+            2 => b.3.cmp(&a.3),
+            _ => std::cmp::Ordering::Equal,
+        }.then_with(|| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase())));
+        table_export(ui, "vendors", || {
+            let mut rows = export_header(&["Supplier", "Phone", "Email", "Address", "Payment terms", "Bills owing", "Credits available"]);
+            for (v, balance, credit, _) in &vendors {
+                let terms = self.d.payment_terms(v.payment_terms_id.or(self.d.ops.default_vendor_terms_id));
+                rows.push(vec![v.name.clone(), v.phone.clone(), v.email.clone(), v.address.clone(),
+                    terms.map(|t| t.name.clone()).unwrap_or_default(), decimal(*balance), decimal(*credit)]);
+            }
+            rows
+        });
+        directory_count(ui, vendors.len(), self.d.ops.vendors.len(), "suppliers");
+        let columns = if ui.available_width() >= 700. { 2 } else { 1 };
+        for chunk in vendors.chunks(columns) {
+            ui.columns(columns, |cols| {
+                for (ui, (v, balance, credit, _)) in cols.iter_mut().zip(chunk) {
+                    let terms = self.d.payment_terms(v.payment_terms_id.or(self.d.ops.default_vendor_terms_id))
+                        .map(|terms| terms.name.clone());
+                    directory_card(ui, &v.name, &v.phone, &v.email, terms.as_deref(), |ui, open| {
+                        if open {
+                            self.work.vendor = v.clone();
+                            self.workspace_tab = 0;
+                            self.dialog = "vendor".into();
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            directory_balance(ui, "You owe", *balance);
+                            if *credit > 0 { muted(ui, &format!("{} credit available", money(*credit))); }
+                        });
+                        if ui.small_button("New bill").clicked() { self.start_supplier_bill(v); }
+                    });
+                }
+            });
+            ui.add_space(12.);
         }
     }
     pub(super) fn vendor_form(&mut self, ui: &mut Ui) {
-        let existing = self.work.vendor.id != 0;
+        let existing = self.work.vendor.id != 0 || self.d.ops.vendors.iter()
+            .any(|v| !v.name.is_empty() && v.name == self.work.vendor.name);
         if existing {
             let bills = self
                 .d
@@ -2147,9 +2399,16 @@ impl ShopApp {
                 .filter(|expense| expense.vendor == self.work.vendor.name)
                 .map(|expense| self.d.bill_balance(expense))
                 .sum::<i64>();
+            let name = self.work.vendor.name.clone();
+            let credit = self.supplier_available_credit(&name);
+            let unpaid_filter = Id::new(("supplier_unpaid", self.active_tab_id(), &self.work.companies.active, &name));
             ui.label(RichText::new(&self.work.vendor.name).size(24.).strong());
             ui.horizontal_wrapped(|ui| {
-                customer_metric(ui, "BILLS OWING", &money(balance));
+                if overview_click(customer_metric(ui, "YOU OWE SUPPLIER", &money(balance)), "Show unpaid bills") {
+                    ui.data_mut(|data| data.insert_temp(unpaid_filter, true));
+                    self.workspace_tab = 1;
+                }
+                customer_metric(ui, "CREDITS AVAILABLE", &money(credit));
                 customer_metric(ui, "BILLS", &bills.to_string());
                 let terms = self
                     .d
@@ -2163,7 +2422,24 @@ impl ShopApp {
                     .unwrap_or_else(|| "Company default".into());
                 customer_metric(ui, "PAYMENT TERMS", &terms);
             });
-            ui.horizontal(|ui| {
+            if credit > 0 && account_next_step(ui,
+                if balance > 0 { "Use supplier credit to reduce an unpaid bill." }
+                else { "Credit is available. It can be applied once there is an unpaid bill." },
+                (balance > 0).then_some("Apply supplier credit"),
+            ) {
+                self.start_funds_application(FundsParty::Supplier(name.clone()), None);
+            }
+            ui.horizontal_wrapped(|ui| {
+                if primary(ui, "+ New bill").clicked() {
+                    let vendor = self.work.vendor.clone();
+                    self.start_supplier_bill(&vendor);
+                }
+                if ui.button("New recurring expense").clicked() {
+                    let vendor = self.work.vendor.clone();
+                    self.start_recurring(Some(&vendor));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
                 for (index, label) in ["Overview", "Bills", "Activity"].iter().enumerate() {
                     if ui
                         .selectable_label(self.workspace_tab == index, *label)
@@ -2175,55 +2451,368 @@ impl ShopApp {
             });
             ui.separator();
             if self.workspace_tab == 1 {
-                let expenses = self
+                let unpaid = account_unpaid_filter(ui, unpaid_filter, "All bills");
+                let mut expenses = self
                     .d
                     .expenses
                     .iter()
                     .filter(|expense| expense.vendor == self.work.vendor.name)
+                    .filter(|expense| !unpaid || self.d.bill_balance(expense) > 0)
                     .cloned()
                     .collect::<Vec<_>>();
-                if expenses.is_empty() {
-                    muted(ui, "No supplier bills recorded yet.");
-                }
-                for expense in expenses.iter().rev() {
-                    card().inner_margin(12).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if ui
-                                .link(RichText::new(format!("EXP-{}", expense.id)).strong())
-                                .clicked()
-                            {
-                                self.work.target = expense.id;
-                                self.dialog = "purchase_detail".into();
+                let bill_rows = expenses
+                    .iter()
+                    .map(|expense| {
+                        let balance = self.d.bill_balance(expense);
+                        let settled = self
+                            .d
+                            .ops
+                            .bill_payments
+                            .iter()
+                            .filter(|payment| payment.expense == expense.id)
+                            .map(|payment| payment.amount)
+                            .sum::<i64>()
+                            + self
+                                .d
+                                .ops
+                                .vendor_credits
+                                .iter()
+                                .filter(|credit| credit.expense == expense.id)
+                                .map(|credit| credit.applied)
+                                .sum::<i64>()
+                                + self
+                                    .d
+                                    .ops
+                                    .vendor_allocations
+                                    .iter()
+                                    .filter(|allocation| allocation.invoice == expense.id)
+                                    .map(|allocation| allocation.amount)
+                                    .sum::<i64>();
+                        let credited = self
+                            .d
+                            .ops
+                            .vendor_credits
+                            .iter()
+                            .filter(|credit| credit.expense == expense.id)
+                            .map(|credit| credit.applied)
+                            .sum::<i64>()
+                            + self
+                                .d
+                                .ops
+                                .vendor_allocations
+                                .iter()
+                                .filter(|allocation| allocation.invoice == expense.id)
+                                .map(|allocation| allocation.amount)
+                                .sum::<i64>();
+                        let status = if expense.voided {
+                            "Voided"
+                        } else if expense.paid {
+                            "Paid"
+                        } else if balance <= 0 {
+                            if credited > 0 {
+                                "Credited"
+                            } else {
+                                "Paid"
                             }
-                            ui.label(&expense.memo);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new(money(expense.net + expense.hst)).strong());
-                            });
+                        } else if expense.due < today() {
+                            "Overdue"
+                        } else if settled > 0 {
+                            "Partial"
+                        } else {
+                            "Open"
+                        }
+                        .to_string();
+                        let lines = self
+                            .d
+                            .ops
+                            .purchase_lines
+                            .iter()
+                            .filter(|line| line.expense == expense.id)
+                            .map(|line| line.description.clone())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let customer_name = self.d.linked_customer_name(expense.customer);
+                        let vehicle_name =
+                            self.d.linked_vehicle_name(expense.customer, expense.vehicle);
+                        (
+                            expense.clone(),
+                            lines,
+                            status,
+                            balance,
+                            customer_name,
+                            vehicle_name,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                expenses.sort_by(|a, b| b.date.cmp(&a.date).then(b.id.cmp(&a.id)));
+                if bill_rows.is_empty() {
+                    muted(ui, if unpaid { "No unpaid bills." } else { "No supplier bills recorded yet." });
+                    return;
+                }
+                table_export(ui, "vendor-bills", || {
+                    let mut rows = export_header(&["Supplier", "Bill", "Date", "Due", "Memo", "Lines", "Customer", "Vehicle", "Net", "HST", "Total", "Owing", "Status"]);
+                    for (expense, lines, status, balance, customer_name, vehicle_name) in
+                         &bill_rows
+                    {
+                        rows.push(vec![expense.vendor.clone(), format!("EXP-{}", expense.id), expense.date.clone(), expense.due.clone(),
+                            expense.memo.clone(), lines.clone(), customer_name.clone(), vehicle_name.clone(), decimal(expense.net), decimal(expense.hst), decimal(expense.net + expense.hst), decimal(*balance), status.clone()]);
+                    }
+                    rows
+                });
+                let mut open_bill = None;
+                let mut pay_bill = None;
+                let mut selected_record = None;
+                ScrollArea::horizontal().id_salt("supplier_transactions").show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.;
+                    transaction_columns(ui, "Bill", true);
+                    for (expense, lines, status, balance, customer_name, vehicle_name) in &bill_rows {
+                    ui.push_id(expense.id, |ui| {
+                        match transaction_row(ui, &expense.date, &format!("EXP-{}", expense.id), status,
+                            expense.net + expense.hst, Some((!expense.voided).then_some(*balance))) {
+                            Some(TransactionAction::Open) => open_bill = Some(expense.id),
+                            Some(TransactionAction::Payment) => pay_bill = Some((expense.id, *balance)),
+                            None => {}
+                        }
+                        let mut detail =
+                            vec![format!("Due {}", expense.due)];
+                        if !expense.memo.trim().is_empty() {
+                            detail.push(expense.memo.clone());
+                        }
+                        if lines.trim().is_empty() {
+                            if !expense.category.trim().is_empty() {
+                                detail.push(expense.category.clone());
+                            }
+                        } else {
+                            detail.push(lines.clone());
+                        }
+                        transaction_detail(ui, detail.join(" · "), true);
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(customer_id) = expense.customer {
+                                if !customer_name.is_empty() {
+                                    if customer_link(ui, customer_name, 13.).clicked() {
+                                        selected_record = Some(
+                                            crate::records::Target::Customer(customer_id),
+                                        );
+                                    }
+                                    if !vehicle_name.is_empty() {
+                                        if let Some(vehicle) = expense.vehicle {
+                                            if ui
+                                                .link(
+                                                    RichText::new(vehicle_name.clone())
+                                                        .color(muted_color())
+                                                        .size(13.),
+                                                )
+                                                .clicked()
+                                            {
+                                                selected_record = Some(
+                                                    crate::records::Target::Vehicle(
+                                                        customer_id,
+                                                        vehicle,
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         });
-                        muted(ui, &format!("{} · due {}", expense.date, expense.due));
                     });
-                    ui.add_space(7.);
+                    }
+                });
+                if let Some(target) = selected_record {
+                    self.open_record(target, false);
+                } else if let Some(id) = open_bill {
+                    self.open_supplier_bill(id);
+                } else if let Some((id, balance)) = pay_bill {
+                    self.open_supplier_bill(id);
+                    self.open_money("Pay bill", id, 0, balance);
                 }
                 return;
             }
             if self.workspace_tab == 2 {
-                let activity = self
+                let vendor_name = self.work.vendor.name.clone();
+                let audit = self
                     .d
                     .audit
                     .iter()
-                    .filter(|entry| entry.action.contains(&self.work.vendor.name))
+                    .filter(|entry| entry.action.contains(&vendor_name))
                     .rev()
                     .collect::<Vec<_>>();
+                let expenses = self
+                    .d
+                    .expenses
+                    .iter()
+                    .filter(|expense| expense.vendor == vendor_name)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let mut activity =
+                    Vec::<(String, String, String, Option<u64>, Option<i64>)>::new();
+                for expense in &expenses {
+                    let lines = self
+                        .d
+                        .ops
+                        .purchase_lines
+                        .iter()
+                        .filter(|line| line.expense == expense.id)
+                        .map(|line| line.description.clone())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let mut detail = vec![format!("due {}", expense.due)];
+                    if !expense.memo.trim().is_empty() {
+                        detail.push(expense.memo.clone());
+                    }
+                    if !lines.trim().is_empty() {
+                        detail.push(lines);
+                    } else if !expense.category.trim().is_empty() {
+                        detail.push(expense.category.clone());
+                    }
+                    let customer_name = self.d.linked_customer_name(expense.customer);
+                    if !customer_name.is_empty() {
+                        detail.push(customer_name);
+                    }
+                    let vehicle_name =
+                        self.d.linked_vehicle_name(expense.customer, expense.vehicle);
+                    if !vehicle_name.is_empty() {
+                        detail.push(vehicle_name);
+                    }
+                    detail.push(format!("Balance {}", money(self.d.bill_balance(expense))));
+                    activity.push((
+                        expense.date.clone(),
+                        format!("Bill · {}", money(expense.net + expense.hst)),
+                        detail.join(" · "),
+                        Some(expense.id),
+                        Some(expense.net + expense.hst),
+                    ));
+                }
+                for payment in &self.d.ops.bill_payments {
+                    if expenses.iter().any(|expense| expense.id == payment.expense) {
+                        activity.push((
+                            payment.date.clone(),
+                            format!("Bill payment · {}", money(payment.amount)),
+                            payment.account.clone(),
+                            Some(payment.expense),
+                            Some(-payment.amount),
+                        ));
+                    }
+                }
+                for credit in &self.d.ops.vendor_credits {
+                    if credit.vendor == vendor_name {
+                        let available = money(self.d.vendor_credit_available(credit.id));
+                        let detail = if credit.reason.trim().is_empty() {
+                            format!("Available {available}")
+                        } else {
+                            format!("{} · available {}", credit.reason, available)
+                        };
+                        activity.push((
+                            credit.date.clone(),
+                            format!(
+                                "Supplier credit VCR-{} · {}",
+                                credit.id,
+                                money(credit.net + credit.hst)
+                            ),
+                            detail,
+                            (credit.expense != 0).then_some(credit.expense),
+                            Some(-(credit.net + credit.hst)),
+                        ));
+                    }
+                }
+                for allocation in &self.d.ops.vendor_allocations {
+                    if expenses
+                        .iter()
+                        .any(|expense| expense.id == allocation.invoice)
+                    {
+                        activity.push((
+                            allocation.date.clone(),
+                            format!(
+                                "Supplier credit applied · {}",
+                                money(allocation.amount)
+                            ),
+                            format!("VCR-{}", allocation.source),
+                            Some(allocation.invoice),
+                            Some(-allocation.amount),
+                        ));
+                    }
+                }
+                for entry in &self.d.audit {
+                    if !entry.action.contains(&vendor_name) {
+                        continue;
+                    }
+                    if entry.action.starts_with("Purchase EXP-")
+                        || entry.action.starts_with("Bill EXP-")
+                        || entry.action.starts_with("Supplier return VCR-")
+                        || entry.action.contains(" applied to bill ")
+                    {
+                        continue;
+                    }
+                    activity.push((
+                        entry.time.clone(),
+                        entry.action.clone(),
+                        String::new(),
+                        None,
+                        None,
+                    ));
+                }
+                activity.sort_by(|left, right| right.0.cmp(&left.0));
                 if activity.is_empty() {
                     muted(ui, "Supplier changes and transactions will appear here.");
                 }
-                for entry in activity {
-                    ui.label(RichText::new(&entry.action).strong());
-                    muted(ui, &entry.time);
+                table_export(ui, "vendor-activity", || {
+                    let mut rows = export_header(&["Supplier", "Time", "Action"]);
+                    for entry in &audit {
+                        rows.push(vec![vendor_name.clone(), entry.time.clone(), entry.action.clone()]);
+                    }
+                    rows
+                });
+                table_export(ui, "vendor-transactions", || {
+                    let mut rows = export_header(&["Supplier", "Date", "Activity", "Detail", "Document", "Amount"]);
+                    for (date, title, detail, expense, amount) in &activity {
+                        rows.push(vec![vendor_name.clone(), date.clone(), title.clone(), detail.clone(),
+                            (*expense).map(|id| format!("EXP-{id}")).unwrap_or_default(),
+                            (*amount).map(decimal).unwrap_or_default()]);
+                    }
+                    rows
+                });
+                let mut open_bill = None;
+                for (date, title, detail, expense, _amount) in activity {
+                    ui.horizontal(|ui| {
+                        muted(ui, &date);
+                        ui.label(RichText::new(&title).strong());
+                        if let Some(id) = expense {
+                            if ui.link(format!("EXP-{id}")).clicked() {
+                                open_bill = Some(id);
+                            }
+                        }
+                    });
+                    if !detail.trim().is_empty() {
+                        muted(ui, &detail);
+                    }
                     ui.separator();
+                }
+                if let Some(id) = open_bill {
+                    self.open_supplier_bill(id);
                 }
                 return;
             }
+            ui.label(RichText::new("Unpaid bills").size(17.).strong());
+            let mut unpaid = self.d.expenses.iter().filter(|e| e.vendor == name && self.d.bill_balance(e) > 0)
+                .map(|e| (e.id, e.due.clone(), self.d.bill_balance(e))).collect::<Vec<_>>();
+            unpaid.sort_by(|a, b| a.1.cmp(&b.1));
+            if unpaid.is_empty() { muted(ui, "No unpaid bills."); }
+            for (id, due, balance) in unpaid.iter().take(5) {
+                ui.horizontal_wrapped(|ui| {
+                    if customer_link(ui, &format!("EXP-{id}"), 14.).clicked() {
+                        self.open_supplier_bill(*id);
+                    }
+                    ui.label(format!("{} owing", money(*balance)));
+                    muted(ui, &format!("{} {due}", if *due < today() { "Overdue since" } else { "Due" }));
+                    if ui.button("Record payment").clicked() { self.open_money("Pay bill", *id, 0, *balance); }
+                });
+            }
+            if unpaid.len() > 5 && ui.button("View all unpaid bills").clicked() {
+                ui.data_mut(|data| data.insert_temp(unpaid_filter, true));
+                self.workspace_tab = 1;
+            }
+            ui.separator();
         }
         ui.label(RichText::new("Contact and purchasing").size(17.).strong());
         field(ui, "Supplier name", &mut self.work.vendor.name);
@@ -2259,13 +2848,7 @@ impl ShopApp {
                     );
                 }
             });
-        account_combo(
-            ui,
-            &self.d,
-            &mut self.work.vendor.category,
-            "vendor_category",
-            false,
-        );
+        expense_account_combo(ui, &self.d, &mut self.work.vendor.category, "vendor_category");
         if primary(ui, "Save supplier").clicked() {
             let mut v = self.work.vendor.clone();
             self.commit(|d| {
@@ -2297,9 +2880,10 @@ impl ShopApp {
             }
         }
     }
-    fn recurring_panel(&mut self, ui: &mut Ui) {
-        if primary(ui, "+ Recurring expense").clicked() {
-            self.work.recurring = Recurring {
+    fn start_recurring(&mut self, supplier: Option<&Vendor>) {
+        self.work.recurring = Recurring {
+                vendor: supplier.map_or_else(String::new, |v| v.name.clone()),
+                category: supplier.map_or_else(|| "Parts & supplies".into(), |v| v.category.clone()),
                 next_date: today(),
                 months: 1,
                 claimable: 100,
@@ -2307,8 +2891,29 @@ impl ShopApp {
                 enabled: true,
                 ..Default::default()
             };
-            self.dialog = "recurring".into();
+        self.work.recurring_hst_manual = false;
+        self.error.clear();
+        self.dialog = "recurring".into();
+    }
+    pub(super) fn open_supplier_bill(&mut self, id: u64) {
+        self.sync_navigation();
+        self.work.target = id;
+        self.dialog = "purchase_detail".into();
+    }
+    pub(super) fn recurring_panel(&mut self, ui: &mut Ui) {
+        if primary(ui, "+ Recurring expense").clicked() {
+            self.start_recurring(None);
         }
+        table_export(ui, "recurring-bills", || {
+            let mut rows = export_header(&["Supplier", "Account", "Customer", "Vehicle", "Next bill", "Interval months", "Net", "HST", "Total", "Renewal", "Enabled", "Automatic"]);
+            for r in &self.d.ops.recurring {
+                rows.push(vec![r.vendor.clone(), r.category.clone(),
+                    self.d.linked_customer_name(r.customer), self.d.linked_vehicle_name(r.customer, r.vehicle),
+                    r.next_date.clone(), r.months.to_string(),
+                    decimal(r.net), decimal(r.hst), decimal(r.net + r.hst), r.renewal.clone(), r.enabled.to_string(), r.automatic.to_string()]);
+            }
+            rows
+        });
         for r in self.d.ops.recurring.clone() {
             card().show(ui, |ui| {
                 ui.label(RichText::new(&r.vendor).size(18.).strong());
@@ -2318,6 +2923,15 @@ impl ShopApp {
                     r.months,
                     money(r.net + r.hst)
                 ));
+                let linked_customer = self.d.linked_customer_name(r.customer);
+                if !linked_customer.is_empty() {
+                    let linked_vehicle = self.d.linked_vehicle_name(r.customer, r.vehicle);
+                    if linked_vehicle.is_empty() {
+                        muted(ui, &format!("Customer: {linked_customer}"));
+                    } else {
+                        muted(ui, &format!("Customer: {linked_customer} · Vehicle: {linked_vehicle}"));
+                    }
+                }
                 if !r.renewal.is_empty() {
                     let warn = NaiveDate::parse_from_str(&r.renewal, "%Y-%m-%d")
                         .map(|date| (date - Local::now().date_naive()).num_days() <= r.alert_days)
@@ -2339,6 +2953,7 @@ impl ShopApp {
                         self.commit(|d| d.generate_recurring(r.id, &today()));
                     }
                     if ui.button("Edit / renew amount").clicked() {
+                        self.work.recurring_hst_manual = r.hst != tax(r.net, self.d.tax_rate(&r.next_date));
                         self.work.recurring = r.clone();
                         self.dialog = "recurring".into()
                     }
@@ -2350,21 +2965,38 @@ impl ShopApp {
     pub(super) fn recurring_form(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 620.);
         field(ui, "Vendor", &mut self.work.recurring.vendor);
-        account_combo(
+        expense_account_combo(
             ui,
             &self.d,
             &mut self.work.recurring.category,
             "recurring_category",
-            false,
         );
+        expense_customer_vehicle_combos(
+            ui,
+            &self.d,
+            &mut self.work.recurring.customer,
+            &mut self.work.recurring.vehicle,
+            "recurring_link",
+        );
+        field(ui, "Next bill date", &mut self.work.recurring.next_date);
         money_drag(ui, "Amount before HST", &mut self.work.recurring.net);
-        money_drag(ui, "HST", &mut self.work.recurring.hst);
+        let r = &mut self.work.recurring;
+        let calculated = date_valid(&r.next_date).then(|| tax(r.net, self.d.tax_rate(&r.next_date)));
+        if let Some(hst) = calculated.filter(|_| !self.work.recurring_hst_manual) {
+            r.hst = hst;
+        }
+        if money_drag(ui, "HST", &mut r.hst).changed() {
+            self.work.recurring_hst_manual = true;
+        }
+        if self.work.recurring_hst_manual && ui.small_button("Use auto HST").clicked() {
+            self.work.recurring_hst_manual = false;
+            if let Some(hst) = calculated { r.hst = hst; }
+        }
         ui.add(
             DragValue::new(&mut self.work.recurring.claimable)
                 .range(0..=100)
                 .suffix("% claimable HST"),
         );
-        field(ui, "Next bill date", &mut self.work.recurring.next_date);
         ui.add(
             DragValue::new(&mut self.work.recurring.months)
                 .range(1..=120)
@@ -2388,6 +3020,8 @@ impl ShopApp {
         if primary(ui, "Save recurring expense").clicked() {
             let mut r = self.work.recurring.clone();
             self.commit(|d| {
+                validate_expense_account(d, &r.category)?;
+                d.validate_optional_customer_vehicle(r.customer, r.vehicle)?;
                 if r.vendor.trim().is_empty()
                     || r.net <= 0
                     || r.hst < 0
@@ -2425,6 +3059,14 @@ impl ShopApp {
             self.dialog = "asset".into();
         }
         muted(ui,"Book depreciation is straight-line. Your accountant should set useful lives and handle income-tax CCA separately.");
+        table_export(ui, "fixed-assets", || {
+            let mut rows = export_header(&["Asset", "Acquired", "Cost", "Residual", "Useful life months", "Periods posted"]);
+            for a in &self.d.ops.assets {
+                rows.push(vec![a.name.clone(), a.date.clone(), decimal(a.cost), decimal(a.residual),
+                    a.months.to_string(), a.posted_months.len().to_string()]);
+            }
+            rows
+        });
         for a in self.d.ops.assets.clone() {
             card().show(ui, |ui| {
                 ui.label(RichText::new(&a.name).size(18.).strong());
@@ -2481,9 +3123,10 @@ impl ShopApp {
             ui,
             "Banking & reconciliation",
             "Match your statement to the books, one transaction at a time.",
-            "↓  Export transactions",
+            "",
         );
-        ui.horizontal(|ui| {
+        let account_before = self.work.account.clone();
+        ui.horizontal_wrapped(|ui| {
             account_combo(ui, &self.d, &mut self.work.account, "bank_view", true);
             if ui.button("Transfer money").clicked() {
                 self.work.amount.clear();
@@ -2492,74 +3135,87 @@ impl ShopApp {
                 self.dialog = "transfer".into()
             }
             if ui.button("Import bank CSV").clicked() {
+                self.sync_navigation();
                 self.work.import_kind = "Bank transactions".into();
+                self.work.preview = None;
+                self.work.confirmed_import = false;
                 self.page = 9;
-                self.work.tab = 5;
+                self.work.tab = 3;
             }
         });
-        report_row(
-            ui,
-            "Book balance",
-            self.d.account(&self.work.account, "0000", &today()),
-            true,
-        );
+        if self.work.account != account_before {
+            self.work.bank_row = 0;
+            self.work.reconciliation_entries.clear();
+            self.work.reconciliation_opening.clear();
+            self.work.reconciliation_closing.clear();
+        }
+        let waiting = self.d.ops.bank_rows.iter().filter(|r| r.account == self.work.account && r.matched.is_none()).count();
         ui.horizontal_wrapped(|ui| {
-            for (k, n) in [
-                "Ledger transactions",
-                "Imported statement rows",
-                "Reconcile statement",
-                "Completed reconciliations",
-            ]
-            .iter()
-            .enumerate()
-            {
-                ui.selectable_value(&mut self.work.bank_tab, k, *n);
+            customer_metric(ui, "BOOK BALANCE", &money(self.d.account(&self.work.account, "0000", &today())));
+            customer_metric(ui, "TO REVIEW", &waiting.to_string());
+            let last = self.d.ops.reconciliations.iter().filter(|r| r.account == self.work.account && !r.reversed)
+                .map(|r| r.date.as_str()).max().unwrap_or("Not yet reconciled");
+            customer_metric(ui, "LAST STATEMENT", last);
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (k, n) in [(1, "1. Match statement lines"), (2, "2. Reconcile statement"),
+                (3, "3. Reconciliation history"), (0, "Bank ledger")] {
+                if ui.selectable_value(&mut self.work.bank_tab, k, n).changed() {
+                    self.work.bank_row = 0;
+                }
             }
         });
         ui.add_space(12.);
         match self.work.bank_tab {
             0 => {
                 card().show(ui, |ui| {
-                    for (n, date, memo, amount) in self
+                    let entries = self
                         .d
                         .bank_entries(&self.work.account, &today())
                         .into_iter()
                         .rev()
-                    {
-                        if !crate::records::matches(
-                            &self.search,
-                            &format!("{date} {memo} {}", money(amount)),
-                        ) {
-                            continue;
+                        .filter(|(_, date, memo, amount)| crate::records::matches(
+                            &self.search, &format!("{date} {memo} {}", money(*amount)),
+                        ))
+                        .map(|(n, date, memo, amount)| {
+                            let reconciled = self.d.ops.reconciliations.iter().any(|r| {
+                                !r.reversed && r.account == self.work.account && r.entries.contains(&n)
+                            });
+                            (n, date, memo, amount, reconciled)
+                        })
+                        .collect::<Vec<_>>();
+                    table_export(ui, "bank-ledger", || {
+                        let mut rows = export_header(&["Account", "Date", "Memo", "Amount", "Reconciled"]);
+                        for (_, date, memo, amount, reconciled) in &entries {
+                            rows.push(vec![self.work.account.clone(), date.clone(), memo.clone(),
+                                decimal(*amount), reconciled.to_string()]);
                         }
-                        ui.horizontal(|ui| {
+                        rows
+                    });
+                    for (n, date, memo, amount, reconciled) in entries {
+                        ui.horizontal_wrapped(|ui| {
                             muted(ui, &date);
+                            ui.label(RichText::new(money(amount)).strong());
                             if ui.link(memo).clicked() {
                                 self.open_record(crate::records::Target::Journal(n), false);
                             }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if self.d.ops.reconciliations.iter().any(|r| {
-                                    !r.reversed
-                                        && r.account == self.work.account
-                                        && r.entries.contains(&n)
-                                }) {
-                                    badge(ui, "Reconciled");
-                                }
-                                ui.label(money(amount));
-                            });
+                            if reconciled { badge(ui, "Reconciled"); }
                         });
                         ui.separator();
                     }
                 });
             }
             1 => {
-                ui.checkbox(&mut self.work.bank_unmatched_only, "Unmatched rows only");
-                for r in self
+                muted(ui, "Match each imported line to an existing entry before recording anything new. You can also reconcile from a paper statement without importing a file.");
+                if ui.button("Continue to reconciliation").clicked() {
+                    self.work.bank_tab = 2;
+                }
+                ui.checkbox(&mut self.work.bank_unmatched_only, "Needs review only");
+                let statement = self
                     .d
                     .ops
                     .bank_rows
-                    .clone()
-                    .into_iter()
+                    .iter()
                     .filter(|r| {
                         r.account == self.work.account
                             && (!self.work.bank_unmatched_only || r.matched.is_none())
@@ -2568,15 +3224,30 @@ impl ShopApp {
                                 &format!("{} {} {}", r.date, r.description, money(r.amount)),
                             )
                     })
-                    .collect::<Vec<_>>()
-                {
+                    .cloned()
+                    .collect::<Vec<_>>();
+                table_export(ui, "bank-statement", || {
+                    let mut rows = export_header(&["Account", "Date", "Description", "Amount", "Matched"]);
+                    for r in &statement {
+                        rows.push(vec![r.account.clone(), r.date.clone(), r.description.clone(),
+                            decimal(r.amount), r.matched.is_some().to_string()]);
+                    }
+                    rows
+                });
+                if statement.is_empty() {
+                    muted(ui, if waiting == 0 { "No statement lines need review for this account." } else { "No statement lines match this search." });
+                }
+                for r in statement {
                     card().show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(&r.date);
                             ui.label(&r.description);
                             ui.label(RichText::new(money(r.amount)).strong());
                             if let Some(entry) = r.matched {
                                 badge(ui, "Matched");
+                                if ui.link("Open ledger entry").clicked() {
+                                    self.open_record(crate::records::Target::Journal(entry), false);
+                                }
                                 let reconciled = self.d.ops.reconciliations.iter().any(|reconciliation| {
                                     !reconciliation.reversed
                                         && reconciliation.account == r.account
@@ -2599,14 +3270,19 @@ impl ShopApp {
                                         }
                                     }
                                 }
-                            } else if ui.button("Review / match").clicked() {
+                            } else if ui.selectable_label(self.work.bank_row == r.id, "Review / match").clicked() {
+                                if self.work.bank_row == r.id {
+                                    self.work.bank_row = 0;
+                                    return;
+                                }
                                 self.work.bank_row = r.id;
                                 let matched_entries = self
                                     .d
                                     .ops
                                     .bank_rows
                                     .iter()
-                                    .filter_map(|row| row.matched)
+                                     .filter(|row| row.account == r.account)
+                                     .filter_map(|row| row.matched)
                                     .collect::<BTreeSet<_>>();
                                 let reconciled_entries = self
                                     .d
@@ -2634,16 +3310,20 @@ impl ShopApp {
                                 } else {
                                     usize::MAX
                                 };
-                                self.dialog = "bank_match".into()
+                                 self.work.category.clear();
                             }
                         });
+                        if r.matched.is_none() && self.work.bank_row == r.id {
+                            ui.separator();
+                            self.bank_match_review(ui, &r);
+                        }
                     });
                     ui.add_space(8.);
                 }
             }
             2 => self.reconciliation_form(ui),
             _ => {
-                for r in self
+                let mut reconciliations = self
                     .d
                     .ops
                     .reconciliations
@@ -2656,8 +3336,19 @@ impl ShopApp {
                             )
                     })
                     .cloned()
-                    .collect::<Vec<_>>()
-                {
+                    .collect::<Vec<_>>();
+                reconciliations.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| b.id.cmp(&a.id)));
+                if reconciliations.is_empty() { muted(ui, "No saved reconciliations match this account and search."); }
+                table_export(ui, "bank-reconciliations", || {
+                    let mut rows = export_header(&["Account", "Date", "Opening", "Closing", "Cleared entries",
+                        "Reversed", "Reversal date", "Reason"]);
+                    for r in &reconciliations {
+                        rows.push(vec![r.account.clone(), r.date.clone(), decimal(r.opening), decimal(r.closing),
+                            r.entries.len().to_string(), r.reversed.to_string(), r.reversal_date.clone(), r.reversal_reason.clone()]);
+                    }
+                    rows
+                });
+                for r in reconciliations {
                     card().show(ui, |ui| {
                         ui.label(format!(
                             "{} · opening {} · closing {} · {} cleared entries · difference $0.00",
@@ -2666,6 +3357,16 @@ impl ShopApp {
                             money(r.closing),
                             r.entries.len()
                         ));
+                        CollapsingHeader::new("Cleared ledger entries").id_salt(("bank_history", r.id)).show(ui, |ui| {
+                            for &id in &r.entries {
+                                if let Some(entry) = self.d.journal.get(id) {
+                                    let label = format!("{} · {}", entry.date, entry.reference);
+                                    if ui.link(label).clicked() {
+                                        self.open_record(crate::records::Target::Journal(id), false);
+                                    }
+                                }
+                            }
+                        });
                         if r.reversed {
                             badge(ui, "Reversed");
                             muted(
@@ -2746,6 +3447,10 @@ impl ShopApp {
         else {
             return;
         };
+        self.bank_match_review(ui, &r);
+    }
+
+    fn bank_match_review(&mut self, ui: &mut Ui, r: &crate::ops::BankRow) {
         ui.label(format!(
             "{} · {} · {}",
             r.date,
@@ -2763,7 +3468,7 @@ impl ShopApp {
                     .ops
                     .bank_rows
                     .iter()
-                    .any(|row| row.id != r.id && row.matched == Some(entry.0));
+                    .any(|row| row.id != r.id && row.account == r.account && row.matched == Some(entry.0));
                 let reconciled = self.d.ops.reconciliations.iter().any(|reconciliation| {
                     !reconciliation.reversed
                         && reconciliation.account == r.account
@@ -2789,6 +3494,14 @@ impl ShopApp {
         let selection_is_valid = entries
             .iter()
             .any(|entry| entry.0 == self.work.ledger_entry);
+        table_export(ui, "bank-match-candidates", || {
+            let mut rows = export_header(&["Account", "Statement date", "Date", "Memo", "Amount", "Selected"]);
+            for (n, date, memo, amount) in &entries {
+                rows.push(vec![r.account.clone(), r.date.clone(), date.clone(), memo.clone(),
+                    decimal(*amount), (*n == self.work.ledger_entry).to_string()]);
+            }
+            rows
+        });
         for (n, date, memo, _) in entries {
             let distance = statement_date
                 .and_then(|statement_date| {
@@ -2814,51 +3527,76 @@ impl ShopApp {
             let entry = self.work.ledger_entry;
             self.commit(|d| d.match_bank(r.id, entry));
             if self.error.is_empty() {
-                self.dialog.clear()
+                self.work.bank_row = 0;
+                self.dialog.clear();
+                self.notice = "Statement line matched to the existing ledger entry.".into();
             }
         }
         ui.separator();
-        ui.label(RichText::new("Or record a new non-tax transaction").strong());
-        account_combo(ui, &self.d, &mut self.work.category, "bank_category", false);
-        muted(ui,"For taxable purchases or customer payments, enter the expense/payment first, then match it here. No automatic categorizing rules are applied.");
-        if ui.button("Post to selected account and match").clicked() {
-            let category = self.work.category.clone();
-            self.commit(|d| d.categorize_bank(r.id, &category));
-            if self.error.is_empty() {
-                self.dialog.clear()
+        CollapsingHeader::new("Record a missing non-tax transaction").id_salt(("bank_post", r.id)).show(ui, |ui| {
+            muted(ui, "Use this only for an unrecorded transaction, such as a bank fee. Enter taxable purchases and customer payments in their own workflows first.");
+            account_combo(ui, &self.d, &mut self.work.category, "bank_category", false);
+            if self.protect(&r.date) {
+                ui.checkbox(&mut self.unlock, "Confirm locked-period posting");
             }
-        }
+            let ready = !self.work.category.is_empty() && !self.protect(&r.date);
+            if ui.add_enabled(ready, Button::new("Post new transaction and match")).clicked() {
+                let category = self.work.category.clone();
+                self.commit(|d| d.categorize_bank(r.id, &category));
+                if self.error.is_empty() {
+                    self.work.bank_row = 0;
+                    self.dialog.clear();
+                    self.unlock = false;
+                    self.notice = "New transaction posted and matched.".into();
+                }
+            }
+        });
     }
     fn reconciliation_form(&mut self, ui: &mut Ui) {
         card().show(ui, |ui| {
-            if let Some(last) = self
+            ui.heading("Statement details");
+            let last = self
                 .d
                 .ops
                 .reconciliations
                 .iter()
                 .filter(|r| r.account == self.work.account && !r.reversed)
-                .max_by(|a, b| a.date.cmp(&b.date))
-            {
-                ui.label(format!(
+                .max_by(|a, b| a.date.cmp(&b.date));
+            if let Some(last) = last {
+                muted(ui, &format!(
                     "Previous statement {} closed at {}",
                     last.date,
                     money(last.closing)
                 ));
-                if ui.button("Use previous closing as opening").clicked() {
-                    self.work.reconciliation_opening = format!("{:.2}", last.closing as f64 / 100.);
-                }
             }
             field(ui, "Statement ending date", &mut self.work.reconc_date);
-            field(
-                ui,
-                "Statement opening balance ($)",
-                &mut self.work.reconciliation_opening,
-            );
+            if let Some(last) = last {
+                report_row(ui, "Statement opening balance", last.closing, false);
+            } else {
+                field(ui, "Statement opening balance ($)", &mut self.work.reconciliation_opening);
+            }
             field(
                 ui,
                 "Statement closing balance ($)",
                 &mut self.work.reconciliation_closing,
             );
+            if !date_valid(&self.work.reconc_date) || last.is_some_and(|r| r.date >= self.work.reconc_date) {
+                muted(ui, "Enter a valid statement date later than the last completed statement, if any.");
+                return;
+            }
+            let opening = last.map(|r| r.closing).or_else(|| cents(&self.work.reconciliation_opening).ok());
+            let closing = cents(&self.work.reconciliation_closing).ok();
+            let mut matched = BTreeSet::new();
+            let mut later = BTreeSet::new();
+            let mut unmatched = 0;
+            for row in self.d.ops.bank_rows.iter().filter(|r| r.account == self.work.account) {
+                match (row.date <= self.work.reconc_date, row.matched) {
+                    (true, Some(id)) => { matched.insert(id); }
+                    (false, Some(id)) => { later.insert(id); }
+                    (true, None) if last.is_none_or(|r| row.date > r.date) => unmatched += 1,
+                    _ => {}
+                }
+            }
             let entries = self
                 .d
                 .bank_entries(&self.work.account, &self.work.reconc_date)
@@ -2873,23 +3611,47 @@ impl ShopApp {
                             !r.reversed && r.account == self.work.account
                                 && r.entries.contains(&e.0)
                         })
-                        && crate::records::matches(
-                            &self.search,
-                            &format!("{} {} {}", e.1, e.2, money(e.3)),
-                        )
+                        && !later.contains(&e.0)
                 })
                 .collect::<Vec<_>>();
             let valid = entries.iter().map(|e| e.0).collect::<BTreeSet<_>>();
             self.work
                 .reconciliation_entries
                 .retain(|n| valid.contains(n));
-            let mut cleared = 0;
+            ui.separator();
+            ui.heading("Clear entries shown on your statement");
+            muted(ui, "Leave transactions that haven't appeared on the bank statement unchecked. They remain available next time.");
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(valid.iter().any(|n| matched.contains(n)), Button::new("Select matched entries")).clicked() {
+                    self.work.reconciliation_entries.extend(valid.intersection(&matched).copied());
+                }
+                if ui.button("Clear selection").clicked() { self.work.reconciliation_entries.clear(); }
+                if unmatched > 0 && ui.link(format!("{unmatched} imported lines still need matching")).clicked() {
+                    self.work.bank_unmatched_only = true;
+                    self.work.bank_tab = 1;
+                }
+            });
+            table_export(ui, "bank-reconciliation-entries", || {
+                let mut rows = export_header(&["Account", "Statement end", "Date", "Memo", "Amount", "Cleared"]);
+                for (n, date, memo, amount) in &entries {
+                    rows.push(vec![self.work.account.clone(), self.work.reconc_date.clone(), date.clone(), memo.clone(),
+                        decimal(*amount), self.work.reconciliation_entries.contains(n).to_string()]);
+                }
+                rows
+            });
+            let mut outstanding = 0;
+            let mut cleared = 0_i128;
             for (n, date, memo, amount) in entries {
                 let mut selected = self.work.reconciliation_entries.contains(&n);
+                let status = if matched.contains(&n) { " · Matched" } else { "" };
+                if !crate::records::matches(&self.search, &format!("{date} {memo} {}", money(amount))) {
+                    if selected { cleared += i128::from(amount); } else { outstanding += 1; }
+                    continue;
+                }
                 if ui
                     .checkbox(
                         &mut selected,
-                        format!("{date} · {memo} · {}", money(amount)),
+                        format!("{date} · {memo} · {}{status}", money(amount)),
                     )
                     .changed()
                 {
@@ -2900,27 +3662,44 @@ impl ShopApp {
                     }
                 }
                 if selected {
-                    cleared += amount
+                    cleared += i128::from(amount);
+                } else {
+                    outstanding += 1;
                 }
             }
-            let opening = cents(&self.work.reconciliation_opening).unwrap_or(0);
-            let closing = cents(&self.work.reconciliation_closing).unwrap_or(0);
-            report_row(ui, "Cleared change", cleared, false);
-            report_row(
-                ui,
-                "Statement difference",
-                closing - opening - cleared,
-                true,
-            );
-            if primary(ui, "Finish reconciliation").clicked() {
+            ui.separator();
+            ui.heading("Review and finish");
+            muted(ui, &format!("{} cleared · {outstanding} left outstanding", self.work.reconciliation_entries.len()));
+            let matched_not_cleared = valid.intersection(&matched)
+                .filter(|id| !self.work.reconciliation_entries.contains(id)).count();
+            if matched_not_cleared > 0 {
+                muted(ui, &format!("{matched_not_cleared} matched entries are not selected. Review them before finishing."));
+            }
+            let amounts = opening.zip(closing).and_then(|(opening, closing)| {
+                let calculated = i128::from(opening) + cleared;
+                Some((opening, closing, i64::try_from(cleared).ok()?, i64::try_from(calculated).ok()?, i64::try_from(i128::from(closing) - calculated).ok()?))
+            });
+            let Some((opening, closing, cleared, calculated, difference)) = amounts else {
+                muted(ui, "Enter valid statement balances to compare against the cleared entries.");
+                return;
+            };
+            report_row(ui, "Cleared activity", cleared, false);
+            report_row(ui, "Calculated closing balance", calculated, false);
+            report_row(ui, "Bank statement closing balance", closing, false);
+            report_row(ui, "Difference to resolve", difference, true);
+            if difference != 0 || unmatched > 0 || matched_not_cleared > 0 {
+                muted(ui, "Resolve the difference and review the imported statement lines before finishing.");
+            }
+            if ui.add_enabled(difference == 0 && unmatched == 0 && matched_not_cleared == 0, Button::new("Finish reconciliation")).clicked() {
                 let account = self.work.account.clone();
                 let date = self.work.reconc_date.clone();
                 let selected = self.work.reconciliation_entries.iter().copied().collect();
-                let opening = cents(&self.work.reconciliation_opening);
-                let closing = cents(&self.work.reconciliation_closing);
-                self.commit(|d| d.reconcile(&account, &date, opening?, closing?, selected));
+                self.commit(|d| d.reconcile(&account, &date, opening, closing, selected));
                 if self.error.is_empty() {
-                    self.work.reconciliation_entries.clear()
+                    self.work.reconciliation_entries.clear();
+                    self.work.reconciliation_closing.clear();
+                    self.work.bank_tab = 3;
+                    self.notice = format!("Reconciliation saved for {account} through {date}.");
                 }
             }
         });
@@ -2934,6 +3713,14 @@ impl ShopApp {
         }
         card().show(ui,|ui|{ui.label(RichText::new("Monthly interest policy").size(20.).strong());ui.checkbox(&mut self.work.policy_enabled,"Enable interest proposals");ui.checkbox(&mut self.work.policy_auto,"Automatically post proposed charges");ui.checkbox(&mut self.work.policy_approved,"I have approved the interest policy and customer wording with my adviser");field(ui,"Annual rate (%)",&mut self.settings.annual_rate);ui.add(DragValue::new(&mut self.settings.grace).range(0..=3650).suffix(" default grace days"));field(ui,"Only invoices dated on/after",&mut self.settings.cutoff);muted(ui,"First monthly charge is one month after the due date plus grace period; later posted charges compound monthly. Imported history never accrues. Individual invoice overrides are on invoice details.");if primary(ui,"Save policy and propose due charges").clicked(){let settings=self.settings.clone();let enabled=self.work.policy_enabled;let auto=self.work.policy_auto;let approved=self.work.policy_approved;self.commit(|d|{if !date_valid(&settings.cutoff)||cents(&settings.annual_rate)?<0||cents(&settings.annual_rate)?>6000{return Err("Check the cutoff and annual rate".into())}if enabled&&!approved{return Err("Review and approve the policy before enabling interest".into())}d.settings=settings;d.ops.interest_enabled=enabled;d.ops.interest_auto_post=auto;d.ops.interest_approved=approved;d.log("Interest policy updated");d.propose_interest(&today())?;Ok(())});}});
         ui.add_space(12.);
+        table_export(ui, "interest-charges", || {
+            let mut rows = export_header(&["Reference", "Invoice ID", "Date", "Amount", "Paid", "Status"]);
+            for x in self.d.ops.interest.iter().rev() {
+                rows.push(vec![format!("INT-{}", x.id), x.invoice.to_string(), x.date.clone(),
+                    decimal(x.amount), decimal(x.paid), x.status.clone()]);
+            }
+            rows
+        });
         for x in self.d.ops.interest.clone().into_iter().rev() {
             card().show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -3103,38 +3890,6 @@ impl ShopApp {
     }
     pub(super) fn extra_reports(&mut self, ui: &mut Ui) -> bool {
         ui.horizontal_wrapped(|ui| {
-            ComboBox::from_id_salt("report_collection")
-                .selected_text(
-                    [
-                        "Standard reports",
-                        "Trial balance",
-                        "Cash flow",
-                        "Full balance sheet",
-                        "Sales analysis",
-                        "Expense analysis",
-                        "Accountant package",
-                        "HST filing & payments",
-                        "Saved reports",
-                    ][self.work.extra_report],
-                )
-                .show_ui(ui, |ui| {
-                    for (k, n) in [
-                        "Standard reports",
-                        "Trial balance",
-                        "Cash flow",
-                        "Full balance sheet",
-                        "Sales analysis",
-                        "Expense analysis",
-                        "Accountant package",
-                        "HST filing & payments",
-                        "Saved reports",
-                    ]
-                    .iter()
-                    .enumerate()
-                    {
-                        ui.selectable_value(&mut self.work.extra_report, k, *n);
-                    }
-                });
             if ui.button("Print / save this report").clicked() {
                 self.report_document()
             }
@@ -3169,24 +3924,25 @@ impl ShopApp {
         match self.work.extra_report {
             0 => false,
             1 => {
+                let mut opened = None;
                 card().show(ui, |ui| {
                     ui.label(RichText::new("Trial balance").size(22.).strong());
                     let mut dr = 0;
                     let mut cr = 0;
-                    for (a, k, n) in self.d.trial_balance("0000", &self.to) {
-                        if n == 0 {
-                            continue;
+                    let balances = self.d.trial_balance("0000", &self.to);
+                    let visible = balances.iter().filter(|(_, _, n)| *n != 0);
+                    table_export(ui, "trial-balance", || {
+                        let mut rows = export_header(&["Account", "Type", "Debit", "Credit", "Through"]);
+                        for (a, k, n) in visible.clone() {
+                            rows.push(vec![a.clone(), k.clone(), decimal((*n).max(0)), decimal((-n).max(0)), self.to.clone()]);
                         }
-                        ui.horizontal(|ui| {
-                            ui.label(format!("{a} · {k}"));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(format!(
-                                    "{} {}",
-                                    if n >= 0 { "Dr" } else { "Cr" },
-                                    money(n.abs())
-                                ));
-                            });
-                        });
+                        rows
+                    });
+                    for (a, k, n) in visible {
+                        let n = *n;
+                        if report_amount_link(ui, &format!("{a} · {k}"), &format!("{} {}", if n >= 0 { "Dr" } else { "Cr" }, money(n.abs()))) {
+                            opened = Some(a.clone());
+                        }
                         dr += n.max(0);
                         cr += (-n).max(0);
                     }
@@ -3195,14 +3951,23 @@ impl ShopApp {
                     report_row(ui, "Total credits", cr, true);
                     report_row(ui, "Difference", dr - cr, true);
                 });
+                self.report_account_entries(ui, "trial_balance", opened);
                 true
             }
             2 => {
                 let (op, invest, fin) = self.d.cash_flow(&self.from, &self.to);
+                table_export(ui, "cash-flow", || {
+                    let mut rows = export_header(&["Movement", "Amount", "From", "To"]);
+                    for (label, amount) in [("Operating", op), ("Investing", invest), ("Financing", fin), ("Net movement", op + invest + fin)] {
+                        rows.push(vec![label.into(), decimal(amount), self.from.clone(), self.to.clone()]);
+                    }
+                    rows
+                });
                 card().show(ui,|ui|{ui.label(RichText::new("Cash flow").size(22.).strong());report_row(ui,"Operating cash movement",op,false);report_row(ui,"Investing cash movement",invest,false);report_row(ui,"Financing cash movement",fin,false);ui.separator();report_row(ui,"Net movement in cash and bank accounts",op+invest+fin,true);muted(ui,"Transfers between cash accounts cancel out; acquiring assets is investing, and owner/loan movements are financing.");});
                 true
             }
             3 => {
+                self.export_balance_sheet(ui);
                 self.balance_sheet(ui);
                 true
             }
@@ -3213,10 +3978,17 @@ impl ShopApp {
             5 => {
                 card().show(ui, |ui| {
                     ui.label(RichText::new("Expenses by account").size(22.).strong());
-                    for (a, k, n) in self.d.trial_balance(&self.from, &self.to) {
-                        if k == "Expense" {
-                            report_row(ui, &a, n, false)
+                    let balances = self.d.trial_balance(&self.from, &self.to);
+                    let expenses = balances.iter().filter(|(_, k, _)| k == "Expense");
+                    table_export(ui, "expenses-by-account", || {
+                        let mut rows = export_header(&["Account", "Amount", "From", "To"]);
+                        for (a, _, n) in expenses.clone() {
+                            rows.push(vec![a.clone(), decimal(*n), self.from.clone(), self.to.clone()]);
                         }
+                        rows
+                    });
+                    for (a, _, n) in expenses {
+                        report_row(ui, a, *n, false)
                     }
                     report_row(ui, "Total costs", self.d.costs(&self.from, &self.to), true);
                 });
@@ -3233,10 +4005,18 @@ impl ShopApp {
                 true
             }
             7 => {
+                self.export_hst_report(ui);
                 self.hst_report(ui);
                 true
             }
             _ => {
+                table_export(ui, "saved-reports", || {
+                    let mut rows = export_header(&["Name", "From", "To"]);
+                    for r in &self.d.ops.saved_reports {
+                        rows.push(vec![r.name.clone(), r.from.clone(), r.to.clone()]);
+                    }
+                    rows
+                });
                 for r in self.d.ops.saved_reports.clone() {
                     ui.horizontal(|ui| {
                         ui.label(&r.name);
@@ -3261,6 +4041,7 @@ impl ShopApp {
         }
     }
     pub(super) fn balance_sheet(&mut self, ui: &mut Ui) {
+        let mut opened = None;
         card().show(ui, |ui| {
             ui.label(
                 RichText::new(format!("Balance sheet · {}", self.to))
@@ -3290,7 +4071,7 @@ impl ShopApp {
                         _ => None,
                     };
                     if let Some(n) = amount {
-                        report_row(ui, &a, n, false)
+                        if report_amount_link(ui, &a, &money(n)) { opened = Some(a); }
                     }
                 }
             }
@@ -3312,6 +4093,7 @@ impl ShopApp {
                 true,
             );
         });
+        self.report_account_entries(ui, "balance_sheet", opened);
     }
     fn sales_analysis(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
@@ -3364,7 +4146,43 @@ impl ShopApp {
                 }
             }
         }
-        card().show(ui,|ui|{ui.label(RichText::new("Sales and billed hours").size(22.).strong());muted(ui,"Line-group tax/discount allocations are analytical estimates; use the posted ledger and HST report for exact return totals. Credits are listed separately below.");for(k,(net,hst,hours))in groups{ui.horizontal(|ui|{ui.label(k);ui.with_layout(Layout::right_to_left(Align::Center),|ui|{ui.label(format!("Net {} · HST {} · {:.2} h",money(net),money(hst),hours as f64/100.));});});}let credits=self.d.ops.credits.iter().filter(|c|c.date>=self.from&&c.date<=self.to).map(|c|c.net).sum();report_row(ui,"Sales credits in period",credits,false);});
+        let credits = self.d.ops.credits.iter().filter(|c| c.date >= self.from && c.date <= self.to).map(|c| c.net).sum();
+        table_export(ui, "sales-analysis", || {
+            let label = match group.as_str() {
+                "Customer" | "Item" | "Employee" => group.as_str(),
+                _ => "Category",
+            };
+            let mut rows = export_header(&[label, "Net", "HST", "Billed hours", "Sales credits", "From", "To"]);
+            for (key, (net, hst, hours)) in &groups {
+                rows.push(vec![key.clone(), decimal(*net), decimal(*hst), format!("{:.2}", *hours as f64 / 100.),
+                    String::new(), self.from.clone(), self.to.clone()]);
+            }
+            rows.push(vec!["Sales credits in period".into(), String::new(), String::new(), String::new(),
+                decimal(credits), self.from.clone(), self.to.clone()]);
+            rows
+        });
+        card().show(ui, |ui| {
+            ui.heading("Sales and billed hours");
+            muted(ui, "Line-group tax/discount allocations are analytical estimates; use the posted ledger and HST report for exact return totals. Credits are listed separately below.");
+            ScrollArea::horizontal().id_salt("sales_analysis_amounts").show(ui, |ui| {
+                let widths = [240., 120., 110., 100.];
+                chart_table_row(ui, &widths, &[1, 2, 3], Some(pale_color()), |col, ui| {
+                    ui.label(RichText::new([group.as_str(), "Net", "HST", "Billed hours"][col]).strong());
+                });
+                for (name, (net, hst, hours)) in groups {
+                    chart_table_row(ui, &widths, &[1, 2, 3], None, |col, ui| {
+                        let value = match col {
+                            0 => name.clone(),
+                            1 => money(net),
+                            2 => money(hst),
+                            _ => format!("{:.2} h", hours as f64 / 100.),
+                        };
+                        ui.add(Label::new(&value).truncate()).on_hover_text(value);
+                    });
+                }
+            });
+            report_row(ui, "Sales credits in period", credits, false);
+        });
     }
     fn report_document(&mut self) {
         let mut lines = vec![
@@ -3793,6 +4611,14 @@ impl ShopApp {
                             self.work.preview = None;
                             self.work.confirmed_import = false;
                             self.notice = "Import committed and logged".into();
+                            if kind == "Bank transactions" {
+                                self.page = 5;
+                                self.work.bank_tab = 1;
+                                self.work.bank_row = 0;
+                                self.work.bank_unmatched_only = true;
+                                self.search.clear();
+                                self.notice = "Bank statement imported. Review the new lines in Banking.".into();
+                            }
                         }
                     }
                 }
@@ -3862,7 +4688,8 @@ impl ShopApp {
         self.shared_access(ui);
     }
     fn save_accountant_package(&mut self, preview: bool) {
-        if !date_valid(&self.from) || !date_valid(&self.to) || self.from > self.to {
+        if !(self.work.extra_report == 0 && self.report == 2)
+            && (!date_valid(&self.from) || !date_valid(&self.to) || self.from > self.to) {
             self.error = "Choose valid report dates first".into();
             return;
         }
@@ -4033,14 +4860,52 @@ impl ShopApp {
             Err(e) => self.error = e,
         }
     }
-    fn employee_settings(&mut self, ui: &mut Ui) {
+    pub(super) fn employees_workspace(&mut self, ui: &mut Ui) {
+        #[derive(Clone, Copy, Default, PartialEq)]
+        enum Tab {
+            #[default]
+            Roster,
+            UnassignedLabour,
+            BilledHours,
+        }
+
+        self.header(
+            ui,
+            "Employees",
+            "Manage the roster, assign labour, and review billed hours. This is not time-clock or payroll tracking.",
+            "",
+        );
+        let id = Id::new(("employees_tab", &self.work.companies.active, self.active_tab_id()));
+        let mut tab = ui.data(|data| data.get_temp::<Tab>(id)).unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut tab, Tab::Roster, "Roster");
+            ui.selectable_value(&mut tab, Tab::UnassignedLabour, "Unassigned labour");
+            ui.selectable_value(&mut tab, Tab::BilledHours, "Billed hours");
+        });
+        ui.data_mut(|data| data.insert_temp(id, tab));
+        ui.add_space(12.);
+        match tab {
+            Tab::Roster => self.employee_roster(ui),
+            Tab::UnassignedLabour => {
+                card().show(ui, |ui| self.unassigned_labour_queue(ui));
+            }
+            Tab::BilledHours => {
+                self.period_picker(ui);
+                if !date_valid(&self.from) || !date_valid(&self.to) || self.from > self.to {
+                    ui.colored_label(
+                        orange_color(),
+                        "Choose a valid start and end date (YYYY-MM-DD).",
+                    );
+                } else {
+                    self.billed_hours_report(ui, None);
+                }
+            }
+        }
+    }
+
+    fn employee_roster(&mut self, ui: &mut Ui) {
         card().show(ui, |ui| {
-            ui.label(RichText::new("Employees").size(21.).strong());
-            muted(
-                ui,
-                "Assign billed service hours to employees. This is reporting attribution, not time-clock or payroll tracking.",
-            );
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add(
                     TextEdit::singleline(&mut self.work.new_employee)
                         .hint_text("Employee name")
@@ -4052,11 +4917,20 @@ impl ShopApp {
             });
 
             let mut employees = self.d.ops.employees.clone();
+            employees.retain(|name| crate::records::matches(&self.search, name));
             employees.sort_by_key(|name| name.to_lowercase());
+            table_export(ui, "employees", || {
+                let mut rows = export_header(&["Employee"]);
+                rows.extend(employees.iter().map(|name| vec![name.clone()]));
+                rows
+            });
             let mut remove = None;
+            let mut open = None;
             for name in employees {
                 ui.horizontal(|ui| {
-                    ui.label(&name);
+                    if customer_link(ui, &name, 15.).on_hover_text("Open employee card").clicked() {
+                        open = Some(name.clone());
+                    }
                     if ui.small_button("Remove").clicked() {
                         remove = Some(name.clone());
                     }
@@ -4065,12 +4939,58 @@ impl ShopApp {
             if let Some(name) = remove {
                 self.remove_employee(&name);
             }
+            if let Some(name) = open {
+                self.open_employee_card(&name);
+            }
             if self.d.ops.employees.is_empty() {
                 muted(ui, "No employees yet. Add one to make them available on labour lines.");
             }
-            ui.separator();
-            self.unassigned_labour_queue(ui);
         });
+    }
+
+    fn report_account_entries(&mut self, ui: &mut Ui, report: &str, opened: Option<String>) {
+        let key = Id::new(("report_account", report, self.active_tab_id(), &self.work.companies.active));
+        if let Some(account) = opened { ui.data_mut(|d| d.insert_temp(key, account)); }
+        let Some(account) = ui.data(|d| d.get_temp::<String>(key)) else { return };
+        let mut open = None;
+        card().show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.heading(format!("{account} ledger"));
+                if ui.small_button("Close detail").clicked() { ui.data_mut(|d| d.remove::<String>(key)); }
+            });
+            muted(ui, &format!("Through {} · Debit positive, credit negative", self.to));
+            let rows = chart_ledger_rows(&self.d, &account, "0000", &self.to);
+            table_export(ui, "report-account-entries", || chart_export_rows(&self.d, rows.iter().copied()));
+            for (index, split) in rows.into_iter().rev() {
+                let entry = &self.d.journal[index];
+                report_source_row(ui, &entry.date, &format!("{} · {}", entry.reference, entry.memo), entry.splits[split].1,
+                    Some(crate::records::Target::Journal(index)), &mut open);
+            }
+        });
+        if let Some(target) = open { self.open_record(target, false); }
+    }
+
+    pub(super) fn open_employee_card(&mut self, name: &str) {
+        self.sync_navigation();
+        self.work.employee_card_name = name.to_owned();
+        self.dialog = "employee_card".into();
+    }
+
+    pub(super) fn employee_card(&mut self, ui: &mut Ui) {
+        let name = self.work.employee_card_name.clone();
+        ui.horizontal_wrapped(|ui| {
+            avatar(ui, &name, 36.);
+            ui.heading(&name);
+            if !self.d.ops.employees.iter().any(|employee| employee == &name) {
+                muted(ui, "Not on the current roster");
+            }
+        });
+        self.period_picker(ui);
+        if !date_valid(&self.from) || !date_valid(&self.to) || self.from > self.to {
+            ui.colored_label(orange_color(), "Choose a valid start and end date (YYYY-MM-DD).");
+            return;
+        }
+        self.billed_hours_report(ui, Some(&name));
     }
 
     fn unassigned_labour_queue(&mut self, ui: &mut Ui) {
@@ -4079,6 +4999,7 @@ impl ShopApp {
             .invoices
             .iter()
             .filter(|invoice| self.d.allows_labour_attribution(invoice))
+            .filter(|invoice| crate::records::matches(&self.search, &format!("{} {}", invoice.number, self.d.customer(invoice.customer))))
             .filter_map(|invoice| {
                 let count = invoice
                     .lines
@@ -4089,7 +5010,7 @@ impl ShopApp {
             })
             .collect();
         if invoices.is_empty() {
-            muted(ui, "No unassigned labour on posted invoices.");
+            muted(ui, "No unassigned labour on posted invoices matching this view.");
             return;
         }
 
@@ -4098,12 +5019,20 @@ impl ShopApp {
         let unit = if count == 1 { "invoice" } else { "invoices" };
         CollapsingHeader::new(format!("Unassigned labour · {count} {unit}"))
             .id_salt("employee_unassigned_labour")
+            .default_open(true)
             .show(ui, |ui| {
                 muted(
                     ui,
                     "Open an invoice to assign its labour without correcting or reposting it.",
                 );
                 invoices.sort_unstable_by(|(a, _), (b, _)| b.date.cmp(&a.date).then(b.id.cmp(&a.id)));
+                table_export(ui, "unassigned-labour", || {
+                    let mut rows = export_header(&["Invoice", "Date", "Customer", "Unassigned lines"]);
+                    for (invoice, count) in &invoices {
+                        rows.push(vec![invoice.number.clone(), invoice.date.clone(), self.d.customer(invoice.customer), count.to_string()]);
+                    }
+                    rows
+                });
                 for (invoice, count) in &invoices {
                     ui.horizontal_wrapped(|ui| {
                         if ui.link(&invoice.number).clicked() {
@@ -4163,8 +5092,6 @@ impl ShopApp {
 
     pub(super) fn operational_settings(&mut self, ui: &mut Ui) {
         self.estimate_preferences(ui);
-        ui.add_space(18.);
-        self.employee_settings(ui);
         ui.add_space(18.);
         card().show(ui, |ui| {
             ui.label(
@@ -4267,6 +5194,13 @@ impl ShopApp {
                 });
             }
             ui.label("Tax rates with effective dates");
+            table_export(ui, "tax-rates", || {
+                let mut rows = export_header(&["Effective date", "Rate %"]);
+                for r in &self.d.ops.rates {
+                    rows.push(vec![r.date.clone(), format!("{:.2}", r.bps as f64 / 100.)]);
+                }
+                rows
+            });
             for r in &self.d.ops.rates {
                 ui.label(format!("{} · {:.2}%", r.date, r.bps as f64 / 100.));
             }
@@ -4341,27 +5275,20 @@ impl ShopApp {
 
     fn chart_accounts_table(&mut self, ui: &mut Ui) {
         let through = &self.to;
+        let controls_id = ui.make_persistent_id("chart-account-controls");
+        let ledger_controls_id = ui.make_persistent_id("chart-ledger-controls");
+        let mut controls = ui.data(|d| d.get_temp::<ChartAccountControls>(controls_id)).unwrap_or_default();
         let mut balances = chart_balances(&self.d, &self.from, through);
         let mut rows = Vec::new();
         for account in &self.d.ops.accounts {
             let balance = balances.remove(account.name.as_str()).unwrap_or_default();
-            if crate::estimates::text_matches(&self.search, &account.name) {
-                rows.push((account.name.as_str(), Some(account), balance));
-            }
+            rows.push((account.name.as_str(), Some(account), balance));
         }
-        rows.extend(
-            balances.into_iter()
-                .filter(|(name, _)| crate::estimates::text_matches(&self.search, name))
-                .map(|(name, balance)| (name, None, balance)),
-        );
-        rows.sort_by_cached_key(|(name, account, _)| {
-            (account.map_or((5, 0), chart_account_group), name.to_lowercase())
-        });
+        rows.extend(balances.into_iter().map(|(name, balance)| (name, None, balance)));
 
         card().inner_margin(12).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Accounts").size(19.).strong());
-                muted(ui, &format!("{} shown", rows.len()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if primary(ui, "+ New account").clicked() {
                         self.work.chart_form = Some(ChartForm::New);
@@ -4370,21 +5297,45 @@ impl ShopApp {
             });
             muted(ui, &format!("Net change: {} to {through} · Ending balance: through {through} · Debit positive, credit negative", self.from));
             ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
+                for (index, filter) in controls.filters.iter_mut().enumerate() {
+                    let col = index + 1;
+                    let options: BTreeSet<_> = rows.iter()
+                        .map(|&(name, account, _)| chart_account_text(name, account, col)).collect();
+                    let title = CHART_ACCOUNT_HEADERS[col];
+                    ComboBox::from_id_salt(("chart-account-filter", col))
+                        .selected_text(filter.as_ref().map_or_else(|| title.to_owned(), |value| format!("{title}: {value}")))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(filter, None, "All");
+                            for option in options {
+                                ui.selectable_value(filter, Some(option.to_owned()), option);
+                            }
+                        });
+                }
+                if controls.filters.iter().any(Option::is_some) && ui.small_button("Clear filters").clicked() {
+                    controls.filters = Default::default();
+                }
+                if controls.sort.is_some() && ui.small_button("Reset sort").clicked() {
+                    controls.sort = None;
+                }
+            });
+            let total = rows.len();
+            chart_prepare_accounts(&mut rows, &self.search, &controls);
+            muted(ui, &format!("{} of {total} shown · Headers sort within sections", rows.len()));
             if rows.is_empty() {
-                muted(ui, if self.search.trim().is_empty() {
+                muted(ui, if total == 0 {
                     "No accounts in this chart."
                 } else {
-                    "No accounts match the page filter."
+                    "No accounts match the search and filters."
                 });
                 return;
             }
 
+            table_export(ui, "chart-of-accounts", || chart_export_accounts(&rows, &self.from, through));
             ScrollArea::horizontal().id_salt("chart_accounts_table").show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
                 let widths = [210., 106., 76., 136., 88., 76., 108., 142., 62.];
-                chart_table_header(ui, &widths, [
-                    "Account", "Type", "Class", "Invoice category", "Cash / bank", "Status", "Net Change", "Balance at End Date", "Action",
-                ], &[6, 7, 8]);
+                chart_sort_header(ui, &widths, CHART_ACCOUNT_HEADERS, &[6, 7, 8], 8, &mut controls.sort);
 
                 let mut section = None;
                 for (index, (name, account, (change, balance))) in rows.into_iter().enumerate() {
@@ -4399,28 +5350,15 @@ impl ShopApp {
                     ui.push_id(("chart_account", name), |ui| {
                         chart_table_row(ui, &widths, &[6, 7, 8], chart_stripe(index), |col, ui| {
                             let open = match col {
-                                0 => chart_table_link(ui, name).on_hover_text(format!("View ledger: {name}")).clicked(),
-                                1 => { chart_table_text(ui, account.map_or("Unclassified", |a| &a.kind)); false }
-                                2 => { chart_table_text(ui, account.map_or("—", Account::reporting_class)); false }
-                                3 => {
-                                    let category = match account {
-                                        Some(a) if a.kind == "Revenue" => chart_sales_label(&a.sales_category),
-                                        _ => "—",
-                                    };
-                                    chart_table_text(ui, category);
-                                    false
-                                }
-                                4 => { chart_table_text(ui, if account.is_some_and(|a| a.cash) { "Yes" } else { "—" }); false }
-                                5 => {
-                                    chart_table_text(ui, match account {
-                                        Some(a) if a.active => "Active",
-                                        Some(_) => "Inactive",
-                                        None => "Unlisted",
-                                    });
-                                    false
-                                }
-                                 6 | 7 => chart_table_link(ui, RichText::new(money(if col == 6 { change } else { balance })).monospace())
-                                    .on_hover_text("View account ledger").clicked(),
+                                 0 => chart_table_link(ui, name).on_hover_text(format!("View ledger: {name}")).clicked(),
+                                 1..=5 => {
+                                     chart_table_text(ui, chart_account_text(name, account, col));
+                                     false
+                                 }
+                                 6 => chart_table_link(ui, RichText::new(money(change)).monospace())
+                                    .on_hover_text("View account ledger for the selected period").clicked(),
+                                 7 => chart_table_link(ui, RichText::new(money(balance)).monospace())
+                                    .on_hover_text(format!("View all transactions making up the balance through {through}")).clicked(),
                                 _ => {
                                     if account.is_some() && ui.small_button(if draft { "Draft" } else { "Edit" })
                                         .on_hover_text(if draft { "Resume unsaved changes" } else { "Edit account" }).clicked()
@@ -4432,15 +5370,18 @@ impl ShopApp {
                             };
                             if open {
                                 self.work.chart_ledger = Some(name.to_owned());
-                                self.work.chart_split = None;
+                                 self.work.chart_ledger_through = col == 7;
+                                 self.work.chart_split = None;
+                                 ui.data_mut(|d| d.remove::<ChartLedgerControls>(ledger_controls_id));
                             }
                         });
                     });
                 }
             });
             ui.add_space(6.);
-            muted(ui, "Select an account name or balance to open its ledger. Invoice category mappings affect new invoice lines only.");
+            muted(ui, "Select an account name or Net Change to open its ledger for the selected period, or a Balance at End Date to see every transaction that makes up that balance. Invoice category mappings affect new invoice lines only.");
         });
+        ui.data_mut(|d| d.insert_temp(controls_id, controls));
     }
 
     fn chart_new_account(&mut self, ui: &mut Ui) {
@@ -4619,20 +5560,27 @@ impl ShopApp {
     }
 
     fn chart_account_ledger(&mut self, ui: &mut Ui, account: &str) {
+        let through = self.work.chart_ledger_through;
         if ui.button("Back to accounts").clicked() {
             self.work.chart_ledger = None;
+            self.work.chart_ledger_through = false;
             self.work.chart_split = None;
             return;
         }
         ui.heading(format!("{account} ledger"));
         let balance = self.d.account(account, "0000", &self.to);
-        let change = self.d.account(account, &self.from, &self.to);
-        muted(ui, &format!("Net change: {} · Balance through {}: {} · Debit positive, credit negative", money(change), self.to, money(balance)));
+        if through {
+            muted(ui, &format!("All transactions through {} · Balance: {} · Debit positive, credit negative", self.to, money(balance)));
+        } else {
+            let change = self.d.account(account, &self.from, &self.to);
+            muted(ui, &format!("Net change: {} · Balance through {}: {} · Debit positive, credit negative", money(change), self.to, money(balance)));
+        }
 
+        let from = if through { "0000" } else { self.from.as_str() };
+        let mut rows = chart_ledger_rows(&self.d, account, from, &self.to);
         if let Some((index, split)) = self.work.chart_split {
             if let Some(entry) = self.d.journal.get(index).filter(|entry| {
-                split < entry.splits.len() && entry.date >= self.from && entry.date <= self.to
-                    && entry.splits.iter().any(|(name, _)| name == account)
+                split < entry.splits.len() && rows.iter().any(|&(row, _)| row == index)
             }) {
                 let entry = entry.clone();
                 card().show(ui, |ui| {
@@ -4646,6 +5594,9 @@ impl ShopApp {
                     if !entry.memo.is_empty() {
                         ui.label(&entry.memo);
                     }
+                    table_export(ui, "chart-transaction-splits", || {
+                        chart_export_rows(&self.d, (0..entry.splits.len()).map(|i| (index, i)))
+                    });
                     ScrollArea::horizontal().id_salt("chart_transaction_splits").show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.;
                         let mut widths = [52., 180., 108., 108.];
@@ -4671,25 +5622,47 @@ impl ShopApp {
             }
         }
 
-        let rows = chart_ledger_rows(&self.d, account).into_iter().filter(|(index, _)| {
-            let date = &self.d.journal[*index].date;
-            date >= &self.from && date <= &self.to
-        }).collect::<Vec<_>>();
         if rows.is_empty() {
-            muted(ui, "No journal entries are posted to this account in the selected period.");
+            muted(ui, if through {
+                "No journal entries are posted to this account through the end date."
+            } else {
+                "No journal entries are posted to this account in the selected period."
+            });
             return;
         }
         muted(ui, "Select a reference to inspect the posted transaction and its source.");
+        let controls_id = ui.make_persistent_id("chart-ledger-controls");
+        let mut controls = ui.data(|d| d.get_temp::<ChartLedgerControls>(controls_id)).unwrap_or_default();
         card().inner_margin(12).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(TextEdit::singleline(&mut controls.filter).id_salt("chart-ledger-filter")
+                    .hint_text("Filter ledger rows").desired_width(190.))
+                    .on_hover_text("Filter by date, reference, journal, or memo.");
+                if !controls.filter.is_empty() && ui.small_button("Clear filter").clicked() {
+                    controls.filter.clear();
+                }
+            });
+            let total = rows.len();
+            chart_prepare_ledger(&self.d, &mut rows, &controls);
+            if !controls.filter.trim().is_empty() {
+                let visible_net: i64 = rows.iter().map(|&(index, split)| self.d.journal[index].splits[split].1).sum();
+                muted(ui, &format!("{} of {total} splits shown · Net of shown splits: {} · Ledger totals above include hidden splits",
+                    rows.len(), money(visible_net)));
+            }
+            if rows.is_empty() {
+                muted(ui, "No ledger rows match the filter.");
+                return;
+            }
+            table_export(ui, "chart-account-ledger", || chart_export_rows(&self.d, rows.iter().copied()));
             ScrollArea::horizontal().id_salt(("chart_ledger", account)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
                 let mut widths = [100., 146., 160., 108., 108.];
                 chart_fill_width(ui, &mut widths, 2);
-                chart_table_header(ui, &widths, ["Date", "Reference", "Journal / memo", "Debit", "Credit"], &[3, 4]);
+                chart_sort_header(ui, &widths, ["Date", "Reference", "Journal / memo", "Debit", "Credit"], &[3, 4], 5, &mut controls.sort);
                 for (row, (index, split)) in rows.into_iter().enumerate() {
                     ui.push_id((index, split), |ui| {
                         let entry = &self.d.journal[index];
-                        let reference = if entry.reference.is_empty() { "Journal entry" } else { &entry.reference };
+                        let reference = chart_ledger_reference(entry);
                         chart_table_row(ui, &widths, &[3, 4], chart_stripe(row), |col, ui| match col {
                             0 => chart_table_text(ui, &entry.date),
                             1 => {
@@ -4705,6 +5678,7 @@ impl ShopApp {
                 }
             });
         });
+        ui.data_mut(|d| d.insert_temp(controls_id, controls));
     }
 
     pub(super) fn ledger_source_details(&self, ui: &mut Ui, index: usize) -> Option<crate::records::Target> {
@@ -4926,6 +5900,35 @@ const CHART_SECTIONS: [&str; 6] = [
     "Other expenses",
     "Unclassified",
 ];
+
+const CHART_ACCOUNT_HEADERS: [&str; 9] = [
+    "Account", "Type", "Class", "Invoice category", "Cash / bank", "Status", "Net Change", "Balance at End Date", "Action",
+];
+
+#[derive(Clone, Copy)]
+struct ChartSort {
+    column: usize,
+    descending: bool,
+}
+
+#[derive(Clone, Default)]
+struct ChartAccountControls {
+    filters: [Option<String>; 5],
+    sort: Option<ChartSort>,
+}
+
+#[derive(Clone)]
+struct ChartLedgerControls {
+    filter: String,
+    sort: Option<ChartSort>,
+}
+
+impl Default for ChartLedgerControls {
+    fn default() -> Self {
+        Self { filter: String::new(), sort: Some(ChartSort { column: 0, descending: true }) }
+    }
+}
+
 fn chart_section_fill() -> Color32 { pale_color() }
 
 fn chart_stripe(index: usize) -> Option<Color32> {
@@ -4936,7 +5939,7 @@ fn chart_fill_width(ui: &Ui, widths: &mut [f32], flex: usize) {
     widths[flex] += (ui.available_width() - widths.iter().sum::<f32>()).max(0.);
 }
 
-fn chart_table_row(
+pub(super) fn chart_table_row(
     ui: &mut Ui,
     widths: &[f32],
     right_aligned: &[usize],
@@ -4971,6 +5974,88 @@ fn chart_table_header<const N: usize>(ui: &mut Ui, widths: &[f32; N], labels: [&
     chart_table_row(ui, widths, right, Some(border_color()), |col, ui| {
         ui.add(Label::new(RichText::new(labels[col]).color(ink()).size(12.).strong()).truncate());
     });
+}
+
+fn chart_sort_header<const N: usize>(
+    ui: &mut Ui, widths: &[f32; N], labels: [&str; N], right: &[usize], sortable: usize, sort: &mut Option<ChartSort>,
+) {
+    chart_table_row(ui, widths, right, Some(border_color()), |col, ui| {
+        let active = sort.filter(|s| s.column == col);
+        let title = match active {
+            Some(s) => {
+                let arrow = if s.descending { "↓" } else { "↑" };
+                if right.contains(&col) { format!("{arrow} {}", labels[col]) } else { format!("{} {arrow}", labels[col]) }
+            }
+            None => labels[col].to_owned(),
+        };
+        let label = Label::new(RichText::new(title).color(ink()).size(12.).strong()).truncate();
+        if col >= sortable {
+            ui.add(label);
+        } else {
+            let descending = active.is_some_and(|s| !s.descending);
+            if ui.add(label.sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(if descending { "Sort descending" } else { "Sort ascending" }).clicked()
+            {
+                *sort = Some(ChartSort { column: col, descending });
+                ui.ctx().request_repaint();
+            }
+        }
+    });
+}
+
+type ChartAccountRow<'a> = (&'a str, Option<&'a Account>, (i64, i64));
+
+fn chart_account_text<'a>(name: &'a str, account: Option<&'a Account>, column: usize) -> &'a str {
+    match column {
+        0 => name,
+        1 => account.map_or("Unclassified", |a| &a.kind),
+        2 => account.map_or("—", Account::reporting_class),
+        3 => account.filter(|a| a.kind == "Revenue").map_or("—", |a| chart_sales_label(&a.sales_category)),
+        4 => if account.is_some_and(|a| a.cash) { "Yes" } else { "—" },
+        5 => account.map_or("Unlisted", |a| if a.active { "Active" } else { "Inactive" }),
+        _ => unreachable!(),
+    }
+}
+
+fn chart_prepare_accounts(rows: &mut Vec<ChartAccountRow<'_>>, search: &str, controls: &ChartAccountControls) {
+    rows.retain(|&(name, account, _)| {
+        crate::estimates::text_matches(search, name) && controls.filters.iter().enumerate().all(|(index, filter)| {
+            filter.as_ref().is_none_or(|value| value == chart_account_text(name, account, index + 1))
+        })
+    });
+    let group = |account: Option<&Account>| account.map_or((5, 0), chart_account_group);
+    rows.sort_by_cached_key(|&(name, account, _)| (group(account), name.to_lowercase(), name));
+    if let Some(sort) = controls.sort {
+        let ordered = |ord: std::cmp::Ordering| if sort.descending { ord.reverse() } else { ord };
+        match sort.column {
+            6 | 7 => rows.sort_by(|&(_, a, (change_a, balance_a)), &(_, b, (change_b, balance_b))| {
+                group(a).0.cmp(&group(b).0).then_with(|| ordered(if sort.column == 6 {
+                    change_a.cmp(&change_b)
+                } else {
+                    balance_a.cmp(&balance_b)
+                }))
+            }),
+            col if sort.descending => rows.sort_by_cached_key(|&(name, account, _)| {
+                (group(account).0, std::cmp::Reverse(chart_account_text(name, account, col).to_lowercase()))
+            }),
+            col => rows.sort_by_cached_key(|&(name, account, _)| {
+                (group(account).0, chart_account_text(name, account, col).to_lowercase())
+            }),
+        }
+    }
+}
+
+fn chart_export_accounts(rows: &[ChartAccountRow<'_>], from: &str, to: &str) -> Vec<Vec<String>> {
+    let mut out = export_header(&["Account", "Type", "Class", "Invoice category", "Cash / bank",
+        "Status", "Net Change", "Balance at End Date", "Start date", "End date"]);
+    for &(name, account, (change, balance)) in rows {
+        out.push(vec![name.into(), chart_account_text(name, account, 1).into(),
+            account.map_or("", Account::reporting_class).into(),
+            account.filter(|a| a.kind == "Revenue").map_or("", |a| chart_sales_label(&a.sales_category)).into(),
+            account.map_or("", |a| if a.cash { "Yes" } else { "No" }).into(),
+            chart_account_text(name, account, 5).into(), decimal(change), decimal(balance), from.into(), to.into()]);
+    }
+    out
 }
 
 fn chart_table_text(ui: &mut Ui, value: &str) {
@@ -5054,9 +6139,12 @@ fn chart_account_changed(saved: &Account, draft: &Account) -> bool {
         || saved.sales_category != draft.sales_category
 }
 
-fn chart_ledger_rows(data: &Data, account: &str) -> Vec<(usize, usize)> {
+fn chart_ledger_rows(data: &Data, account: &str, from: &str, through: &str) -> Vec<(usize, usize)> {
     let mut rows = Vec::new();
     for (index, entry) in data.journal.iter().enumerate() {
+        if entry.date.as_str() < from || entry.date.as_str() > through {
+            continue;
+        }
         for (split, (name, amount)) in entry.splits.iter().enumerate() {
             if name == account && *amount != 0 {
                 rows.push((index, split));
@@ -5068,6 +6156,60 @@ fn chart_ledger_rows(data: &Data, account: &str) -> Vec<(usize, usize)> {
             .then_with(|| b.cmp(&a))
             .then_with(|| a_split.cmp(&b_split))
     });
+    rows
+}
+
+fn chart_ledger_reference(entry: &Entry) -> &str {
+    if entry.reference.is_empty() { "Journal entry" } else { &entry.reference }
+}
+
+fn chart_prepare_ledger(data: &Data, rows: &mut Vec<(usize, usize)>, controls: &ChartLedgerControls) {
+    if !controls.filter.trim().is_empty() {
+        rows.retain(|&(index, _)| {
+            let entry = &data.journal[index];
+            crate::estimates::text_matches(&controls.filter, &format!("{} {} {} {}",
+                entry.date, chart_ledger_reference(entry), entry.journal, entry.memo))
+        });
+    }
+    let Some(sort) = controls.sort else { return };
+    let ordered = |ord: std::cmp::Ordering| if sort.descending { ord.reverse() } else { ord };
+    match sort.column {
+        1 | 2 => {
+            let key = |&(index, _): &(usize, usize)| {
+                let entry = &data.journal[index];
+                if sort.column == 1 { chart_ledger_reference(entry).to_lowercase() }
+                else { format!("{} · {}", entry.journal, entry.memo).to_lowercase() }
+            };
+            if sort.descending { rows.sort_by_cached_key(|row| std::cmp::Reverse(key(row))); }
+            else { rows.sort_by_cached_key(key); }
+        }
+        3 | 4 => {
+            let key = |(index, split): (usize, usize)| {
+                let amount = data.journal[index].splits[split].1;
+                if sort.column == 3 { amount.max(0) as u64 }
+                else { amount.min(0).unsigned_abs() }
+            };
+            rows.sort_by(|&a, &b| ordered(key(a).cmp(&key(b))));
+        }
+        0 if !sort.descending => rows.sort_by(|&(a, _), &(b, _)| data.journal[a].date.cmp(&data.journal[b].date)),
+        _ => {} // Rows arrive newest-first; sort ties retain posting order within each day.
+    }
+}
+
+fn export_header(labels: &[&str]) -> Vec<Vec<String>> {
+    vec![labels.iter().map(|label| label.to_string()).collect()]
+}
+
+fn chart_export_rows(data: &Data, splits: impl Iterator<Item = (usize, usize)>) -> Vec<Vec<String>> {
+    let mut rows = export_header(&["Date", "Reference", "Journal", "Memo", "Split", "Account", "Debit", "Credit"]);
+    for (index, split) in splits {
+        let entry = &data.journal[index];
+        let (account, amount) = &entry.splits[split];
+        rows.push(vec![entry.date.clone(), entry.reference.clone(), entry.journal.clone(), entry.memo.clone(),
+            (split + 1).to_string(), account.clone(),
+            if *amount > 0 { decimal(*amount) } else { String::new() },
+            if *amount < 0 { decimal(*amount).trim_start_matches('-').to_string() } else { String::new() }]);
+    }
     rows
 }
 
@@ -5190,6 +6332,123 @@ fn chart_purchase_split_matches(data: &Data, index: usize, split: usize, id: u64
 }
 
 #[cfg(test)]
+mod employee_tests {
+    use super::*;
+
+    #[test]
+    fn billed_hours_moves_to_employees_and_opens_source_invoice() {
+        let ctx = Context::default();
+        ctx.style_mut(|style| style.animation_time = 0.);
+        let mut app = ShopApp::from_context(&ctx, None);
+        app.period = 3;
+        app.from = "2026-02-01".into();
+        app.to = "2026-02-28".into();
+        let mut invoice = app.d.invoices[0].clone();
+        invoice.number = "EMP-TEST".into();
+        invoice.status = "Posted".into();
+        invoice.date = app.from.clone();
+        invoice.lines = vec![Line {
+            description: "Shop labour".into(),
+            category: "Labour".into(),
+            qty: 2,
+            price: 10000,
+            taxable: true,
+            hours: 125,
+            employee: "Test employee".into(),
+            vehicle: None,
+            service_package: None,
+        }];
+        let mut outside_period = invoice.clone();
+        outside_period.id += 1;
+        outside_period.date = "2026-03-01".into();
+        let mut draft = invoice.clone();
+        draft.id += 2;
+        draft.status = "Draft".into();
+        app.d.invoices = vec![invoice.clone(), outside_period, draft];
+
+        let render = |app: &mut ShopApp, events| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100., 1100.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| match app.page {
+                        6 => app.reports(ui),
+                        13 => app.employees_workspace(ui),
+                        _ => {},
+                    });
+                },
+            )
+        };
+        let label = |output: &FullOutput, value: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.job.text == value => {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()))
+                }
+                _ => None,
+            })
+        };
+        let click = |app: &mut ShopApp, pos| {
+            render(app, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                render(app, vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+        };
+
+        app.navigate_page(6);
+        assert!(label(&render(&mut app, vec![]), "Billed hours").is_none());
+        app.navigate_page(13);
+        assert_eq!(app.current_page_label(), "Employees");
+        let output = render(&mut app, vec![]);
+        assert!(label(&output, "Roster").is_some());
+        assert!(label(&output, "Unassigned labour").is_some());
+        assert!(label(&output, "REPORTING PERIOD").is_none());
+        click(&mut app, label(&output, "Billed hours").unwrap().center());
+
+        let output = render(&mut app, vec![]);
+        for text in ["REPORTING PERIOD", "Custom", "Export CSV", "Open in Excel"] {
+            assert!(label(&output, text).is_some(), "missing label: {text}");
+        }
+        click(
+            &mut app,
+            label(&output, "Test employee  |  2.50 h").unwrap().center(),
+        );
+        let output = render(&mut app, vec![]);
+        let invoice_label = format!(
+            "{}  |  {}  |  {}  |  2.50 h",
+            invoice.number,
+            invoice.date,
+            app.d.vehicle_name(&invoice)
+        );
+        click(&mut app, label(&output, &invoice_label).unwrap().center());
+        let output = render(&mut app, vec![]);
+        assert!(label(&output, "Shop labour: 1.25 h per unit × 2 = 2.50 h").is_some());
+        assert!(label(&output, &app.d.customer(invoice.customer)).is_some());
+        click(&mut app, label(&output, "Open invoice").unwrap().center());
+        assert_eq!(
+            app.record,
+            Some(crate::records::Target::Document(invoice.id))
+        );
+        assert_eq!(app.selected, invoice.id);
+
+        app.history_step(false);
+        assert_eq!(app.current_page_label(), "Employees");
+        assert!(label(&render(&mut app, vec![]), "Billed hours by employee").is_some());
+        app.to = "2026-01-31".into();
+        let output = render(&mut app, vec![]);
+        assert!(label(&output, "Choose a valid start and end date (YYYY-MM-DD).").is_some());
+        assert!(label(&output, "Export CSV").is_none());
+    }
+}
+
+#[cfg(test)]
 mod chart_tests {
     use super::*;
 
@@ -5224,6 +6483,31 @@ mod chart_tests {
     }
 
     #[test]
+    fn chart_csv_uses_the_searched_filtered_and_numerically_sorted_rows() {
+        let asset = Account { kind: "Asset".into(), active: true, ..Default::default() };
+        let revenue = Account { kind: "Revenue".into(), active: true, ..Default::default() };
+        let inactive = Account { active: false, ..asset.clone() };
+        let candidates = vec![
+            ("Shop inactive", Some(&inactive), (0, -9999)),
+            ("Shop A", Some(&asset), (-4000, -250)),
+            ("Shop Z", Some(&asset), (200, -1200)),
+            ("Shop sales", Some(&revenue), (900, -8000)),
+            ("Other bank", Some(&asset), (0, 0)),
+            ("Shop legacy", None, (0, 600)),
+        ];
+        let mut controls = ChartAccountControls::default();
+        controls.filters[4] = Some("Active".into());
+        for (descending, expected) in [(false, ["Shop Z", "Shop A"]), (true, ["Shop A", "Shop Z"])] {
+            controls.sort = Some(ChartSort { column: 7, descending });
+            let mut rows = candidates.clone();
+            chart_prepare_accounts(&mut rows, "shop", &controls);
+            let csv = chart_export_accounts(&rows, "2026-02-01", "2026-02-28");
+            assert_eq!(csv[1..].iter().map(|r| r[0].as_str()).collect::<Vec<_>>(), [expected[0], expected[1], "Shop sales"]);
+            assert_eq!(&csv[3][6..], ["9.00", "-80.00", "2026-02-01", "2026-02-28"]);
+        }
+    }
+
+    #[test]
     fn chart_drafts_and_drilldown_round_trip_in_workspace_state() {
         let mut work = WorkState::default();
         let mut draft = Account { name: "Renamed account".into(), ..Default::default() };
@@ -5231,6 +6515,7 @@ mod chart_tests {
         work.chart_drafts.insert("Previous name".into(), draft);
         work.chart_form = Some(ChartForm::Edit("Previous name".into()));
         work.chart_ledger = Some("Previous name".into());
+        work.chart_ledger_through = true;
         work.chart_split = Some((3, 1));
 
         let mut restored = WorkState::default();
@@ -5239,6 +6524,7 @@ mod chart_tests {
         assert_eq!(restored.chart_drafts["Previous name"].reporting_class, "COGS");
         assert!(matches!(restored.chart_form, Some(ChartForm::Edit(name)) if name == "Previous name"));
         assert_eq!(restored.chart_ledger.as_deref(), Some("Previous name"));
+        assert!(restored.chart_ledger_through);
         assert_eq!(restored.chart_split, Some((3, 1)));
     }
 
@@ -5313,12 +6599,51 @@ mod chart_tests {
         assert!(label(&output, "Draft name").is_none());
         click(&ctx, &mut app, label(&output, "Sample revenue").unwrap().center());
         assert_eq!(app.work.chart_ledger.as_deref(), Some("Sample revenue"));
+        assert!(!app.work.chart_ledger_through);
         let output = render(&ctx, &mut app, vec![]);
         assert!(label(&output, "OPENING · #1").is_none());
         assert!(label(&output, "FUTURE · #1").is_none());
         click(&ctx, &mut app, label(&output, "SAMPLE · #1").unwrap().center());
         assert_eq!(app.work.chart_split, Some((0, 0)));
         assert!(app.work.chart_drafts.contains_key("Sample revenue"));
+
+        click(&ctx, &mut app, label(&output, "Back to accounts").unwrap().center());
+        assert!(app.work.chart_ledger.is_none());
+        let output = render(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label(&output, &money(-17345)).unwrap().center());
+        assert_eq!(app.work.chart_ledger.as_deref(), Some("Sample revenue"));
+        assert!(app.work.chart_ledger_through);
+        let output = render(&ctx, &mut app, vec![]);
+        assert!(label(&output, "OPENING · #1").is_some());
+        assert!(label(&output, "SAMPLE · #1").is_some());
+        assert!(label(&output, "FUTURE · #1").is_none());
+        click(&ctx, &mut app, label(&output, "Credit").unwrap().center());
+        let output = render(&ctx, &mut app, vec![]);
+        assert!(label(&output, "↑ Credit").is_some());
+        assert!(label(&output, "OPENING · #1").unwrap().top() < label(&output, "SAMPLE · #1").unwrap().top());
+        click(&ctx, &mut app, label(&output, "OPENING · #1").unwrap().center());
+        assert_eq!(app.work.chart_split, Some((1, 0)));
+        let output = render(&ctx, &mut app, vec![]);
+        assert!(label(&output, "OPENING").is_some());
+
+        click(&ctx, &mut app, label(&output, "Filter ledger rows").unwrap().center());
+        let output = render(&ctx, &mut app, vec![Event::Text("sample".into())]);
+        assert!(label(&output, "OPENING · #1").is_none());
+        assert!(label(&output, "SAMPLE · #1").is_some());
+        assert!(label(&output, &format!("1 of 2 splits shown · Net of shown splits: {} · Ledger totals above include hidden splits", money(-12345))).is_some());
+        assert!(label(&output, &format!("All transactions through {} · Balance: {} · Debit positive, credit negative", app.to, money(-17345))).is_some());
+        assert_eq!(app.work.chart_split, Some((1, 0)));
+
+        click(&ctx, &mut app, label(&output, "Back to accounts").unwrap().center());
+        let output = render(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label(&output, "Balance at End Date").unwrap().center());
+        let output = render(&ctx, &mut app, vec![]);
+        assert!(label(&output, "↑ Balance at End Date").is_some());
+        click(&ctx, &mut app, label(&output, &money(-17345)).unwrap().center());
+        let output = render(&ctx, &mut app, vec![]);
+        assert!(label(&output, "OPENING · #1").is_some());
+        assert!(label(&output, "SAMPLE · #1").is_some());
+        assert!(label(&output, "Date ↓").is_some());
     }
 
     #[test]
@@ -5351,7 +6676,7 @@ mod chart_tests {
             Expense {
                 id: 0, vendor: vendor.into(), category: "Parts & supplies".into(),
                 date: "2026-01-02".into(), due: "2026-01-02".into(), net: 0, hst: 0,
-                claimable: 100, paid: false, memo: String::new(), voided: false,
+                claimable: 100, paid: false, memo: String::new(), voided: false, customer: None, vehicle: None, invoice: None,
             },
             ["Pads", "Rotors"].into_iter().map(|description| PurchaseLine {
                 description: description.into(), category: "Parts & supplies".into(), net: 10_000,
@@ -5360,12 +6685,29 @@ mod chart_tests {
             "Bank account",
         ).unwrap();
         data.pay_bill(id, 5000, "Bank account", "2026-01-03").unwrap();
-        assert_eq!(chart_ledger_rows(&data, "Parts & supplies"), vec![(0, 0), (0, 1)]);
-        assert_eq!(chart_ledger_rows(&data, "Accounts payable"), vec![(1, 0), (0, 3)]);
+        assert_eq!(chart_ledger_rows(&data, "Parts & supplies", "0000", "2026-01-03"), vec![(0, 0), (0, 1)]);
+        assert_eq!(chart_ledger_rows(&data, "Accounts payable", "0000", "2026-01-03"), vec![(1, 0), (0, 3)]);
         assert!(chart_purchase_split_matches(&data, 0, 1, id));
         assert!(!chart_purchase_split_matches(&data, 0, 2, id));
         assert!(!chart_purchase_split_matches(&data, 1, 0, id));
         assert_eq!(crate::records::source(&data, 1), Some(crate::records::Target::Expense(id)));
+    }
+
+    #[test]
+    fn chart_export_matches_balance_and_period_drilldowns() {
+        let mut data = Data::default();
+        for (date, amount) in [("2026-01-31", 1200), ("2026-02-28", -300), ("2026-03-01", 500)] {
+            data.journal.push(Entry {
+                date: date.into(), reference: date.into(), journal: "General".into(), memo: String::new(),
+                splits: vec![("Bank".into(), amount), ("Other".into(), -amount)],
+            });
+        }
+        let export = |from| chart_export_rows(&data, chart_ledger_rows(&data, "Bank", from, "2026-02-28").into_iter());
+        let cumulative = export("0000");
+        assert_eq!(cumulative.len(), 3);
+        assert_eq!(&cumulative[1][5..], ["Bank", "", "3.00"]);
+        assert_eq!(&cumulative[2][5..], ["Bank", "12.00", ""]);
+        assert_eq!(export("2026-02-01"), cumulative[..2]);
     }
 
     #[test]
@@ -5435,7 +6777,144 @@ fn account_combo(ui: &mut Ui, d: &Data, value: &mut String, id: &str, bank: bool
             }
         });
 }
-fn money_drag(ui: &mut Ui, label: &str, value: &mut i64) {
+fn eligible_expense_account(account: &Account) -> bool {
+    // COGS is a reporting class of expense accounts.
+    account.active && account.kind == "Expense"
+}
+
+fn validate_expense_account(d: &Data, name: &str) -> Result<(), String> {
+    if d.ops.accounts.iter().any(|a| a.name == name && eligible_expense_account(a)) {
+        Ok(())
+    } else {
+        Err("Choose an active COGS or expense account.".into())
+    }
+}
+
+fn expense_customer_vehicle_combos(
+    ui: &mut Ui,
+    d: &Data,
+    customer: &mut Option<u64>,
+    vehicle: &mut Option<usize>,
+    salt: &str,
+) {
+    if let Some(id) = *customer {
+        match d.customers.iter().find(|c| c.id == id) {
+            Some(c) => {
+                if vehicle.map(|index| c.vehicles.get(index).is_none()).unwrap_or(false) {
+                    *vehicle = None;
+                }
+            }
+            None => {
+                *customer = None;
+                *vehicle = None;
+            }
+        }
+    }
+    let previous = *customer;
+    ComboBox::from_id_salt(format!("{salt}_customer"))
+        .selected_text(if previous.is_some() {
+            d.linked_customer_name(previous)
+        } else {
+            "No customer (not required)".into()
+        })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(customer, None, "No customer (not required)");
+            for c in &d.customers {
+                ui.selectable_value(customer, Some(c.id), &c.name);
+            }
+        });
+    if *customer != previous {
+        *vehicle = None;
+    }
+    if let Some(id) = *customer {
+        let vehicles = d
+            .customers
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.vehicles.iter().map(|v| v.name.clone()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        ComboBox::from_id_salt(format!("{salt}_vehicle"))
+            .selected_text(
+                (*vehicle)
+                    .and_then(|index| vehicles.get(index))
+                    .cloned()
+                    .unwrap_or_else(|| "Whole customer".into()),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(vehicle, None, "Whole customer");
+                for (index, name) in vehicles.iter().enumerate() {
+                    ui.selectable_value(vehicle, Some(index), name.clone());
+                }
+            });
+    }
+}
+fn eligible_cogs_account(account: &Account) -> bool {
+    eligible_expense_account(account) && account.reporting_class() == "COGS"
+}
+
+fn cogs_account_combo(ui: &mut Ui, d: &Data, value: &mut String, id: &str) {
+    ComboBox::from_id_salt(id)
+        .selected_text(if d.ops.accounts.iter().any(|a| a.name == *value && eligible_cogs_account(a)) { value.as_str() } else { "Choose COGS account" })
+        .show_ui(ui, |ui| {
+            for a in d.ops.accounts.iter().filter(|a| eligible_cogs_account(a)) {
+                ui.selectable_value(value, a.name.clone(), &a.name);
+            }
+        });
+}
+
+fn expense_invoice_combo(ui: &mut Ui, d: &Data, expense: &mut Expense) {
+    let options = d.invoices.iter()
+        .filter(|i| i.status == "Posted" && !d.is_estimate(i))
+        .filter(|i| expense.customer.is_none_or(|c| c == i.customer))
+        .filter(|i| expense.vehicle.is_none_or(|v| v == i.vehicle))
+        .collect::<Vec<_>>();
+    let label_of = |i: &Invoice| format!("{} · {} · {}", i.number, i.date, d.customer(i.customer));
+    let previous = expense.invoice;
+    ComboBox::from_id_salt("purchase_invoice_link")
+        .selected_text(previous.and_then(|id| options.iter().find(|i| i.id == id)).map(|i| label_of(i))
+            .unwrap_or_else(|| "No invoice (not required)".into()))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut expense.invoice, None, "No invoice (not required)");
+            for i in &options {
+                ui.selectable_value(&mut expense.invoice, Some(i.id), label_of(i));
+            }
+        });
+    if expense.invoice != previous {
+        if let Some(id) = expense.invoice {
+            if let Some(invoice) = d.invoices.iter().find(|i| i.id == id) {
+                expense.customer = Some(invoice.customer);
+                expense.vehicle = Some(invoice.vehicle);
+            }
+        }
+    }
+    if expense.invoice.is_some() {
+        muted(ui, "Attached to an invoice: only COGS accounts can be used on this bill.");
+    }
+}
+
+fn expense_account_combo(ui: &mut Ui, d: &Data, value: &mut String, id: &str) {
+    ComboBox::from_id_salt(id)
+        .selected_text(if validate_expense_account(d, value).is_ok() { value.as_str() } else { "Choose expense account" })
+        .show_ui(ui, |ui| {
+            for a in d.ops.accounts.iter().filter(|a| eligible_expense_account(a)) {
+                ui.selectable_value(value, a.name.clone(), &a.name);
+            }
+        });
+}
+
+impl PurchaseEdit {
+    fn refresh_hst(&mut self, rate: Option<i64>) {
+        if let Some(rate) = rate.filter(|_| !self.hst_manual) {
+            if self.net.trim().is_empty() {
+                self.hst = "0.00".into();
+            } else if let Ok(net) = cents(&self.net) {
+                self.hst = decimal(tax(net, rate));
+            }
+        }
+    }
+}
+
+fn money_drag(ui: &mut Ui, label: &str, value: &mut i64) -> Response {
     ui.horizontal(|ui| {
         ui.label(label);
         ui.add(
@@ -5443,8 +6922,8 @@ fn money_drag(ui: &mut Ui, label: &str, value: &mut i64) {
                 .speed(100)
                 .custom_formatter(|v, _| format!("${:.2}", v / 100.))
                 .custom_parser(|s| cents(s).ok().map(|n| n as f64)),
-        );
-    });
+        )
+    }).inner
 }
 fn key_label(s: &str) -> &str {
     match s {
@@ -5496,7 +6975,11 @@ impl ShopApp {
                                 d.ops.packages.push(Package {
                                     id,
                                     name: name.clone(),
-                                    lines: i.lines.clone(),
+                                    lines: i.lines.iter().cloned().map(|mut line| {
+                                        line.vehicle = None;
+                                        line.service_package = None;
+                                        line
+                                    }).collect(),
                                     target: i.total(),
                                 });
                                 d.log(format!("Service package saved · {name}"));
@@ -5524,13 +7007,127 @@ impl ShopApp {
         }
     }
     pub(super) fn receipts_report(&mut self, ui: &mut Ui) {
-        card().show(ui,|ui|{ui.label(RichText::new("Money received by payment method").size(21.).strong());let mut total=0;for method in["Cash","Cheque","Credit card","Debit","E-transfer"]{let n=self.d.payments.iter().filter(|p|p.method==method&&p.date>=self.from&&p.date<=self.to).map(|p|self.d.received(p)).sum::<i64>()+self.d.ops.deposits.iter().filter(|p|p.method==method&&p.date>=self.from&&p.date<=self.to).map(|p|p.amount).sum::<i64>();report_row(ui,method,n,false);total+=n;}report_row(ui,"Total invoice payments and deposits",total,true);let refunds=self.d.ops.refunds.iter().filter(|r|r.date>=self.from&&r.date<=self.to).map(|r|r.amount).sum();report_row(ui,"Customer refunds paid",refunds,false);muted(ui,"Deposits are included when received and never counted again when applied. Cash amounts reflect rounding. Interest receipts appear in the bank ledger.");});
+        let mut open = None;
+        card().show(ui, |ui| {
+            ui.heading("Money received by payment method");
+            muted(ui, "Select a payment method to see its receipts. Deposits count when received, not when applied.");
+            let methods = ["Cash", "Cheque", "Credit card", "Debit", "E-transfer"];
+            let amounts = methods.map(|method| {
+                self.d.payments.iter().filter(|p| p.method == method && p.date >= self.from && p.date <= self.to)
+                    .map(|p| self.d.received(p)).sum::<i64>()
+                    + self.d.ops.deposits.iter().filter(|p| p.method == method && p.date >= self.from && p.date <= self.to)
+                        .map(|p| p.amount).sum::<i64>()
+            });
+            customer_metric(ui, "TOTAL RECEIVED", &money(amounts.iter().sum()));
+            let bar = report_bars(ui, &methods, &amounts).map(|index| methods[index]);
+            ui.separator();
+            let key = ui.make_persistent_id(("receipt_method", self.active_tab_id(), &self.work.companies.active));
+            let mut selected = bar.or_else(|| ui.data(|d| d.get_temp::<&'static str>(key)));
+            let mut total = 0;
+            for (method, amount) in methods.into_iter().zip(amounts) {
+                let payments = self.d.payments.iter().filter(|p| p.method == method && p.date >= self.from && p.date <= self.to);
+                let deposits = self.d.ops.deposits.iter().filter(|p| p.method == method && p.date >= self.from && p.date <= self.to);
+                total += amount;
+                if report_amount_link(ui, method, &money(amount)) {
+                    selected = (selected != Some(method)).then_some(method);
+                }
+                if selected == Some(method) {
+                    let mut rows = payments.map(|p| {
+                        let invoice = self.d.invoices.iter().find(|i| i.id == p.invoice);
+                        let label = invoice.map(|i| format!("{} · {}", i.number, self.d.customer(i.customer)))
+                            .unwrap_or_else(|| format!("Payment #{}", p.id));
+                        (&p.date, label, self.d.received(p), invoice.map(|i| crate::records::Target::Document(i.id)))
+                    }).chain(deposits.map(|p| {
+                        (&p.date, format!("DEP-{} · {}", p.id, self.d.customer(p.customer)), p.amount,
+                            Some(crate::records::Target::Customer(p.customer)))
+                    })).collect::<Vec<_>>();
+                    rows.sort_by(|a, b| b.0.cmp(a.0));
+                    if rows.is_empty() { muted(ui, "No receipts for this method in the selected period."); }
+                    for (date, label, amount, target) in rows {
+                        report_source_row(ui, date, &label, amount, target, &mut open);
+                    }
+                }
+            }
+            ui.data_mut(|d| if let Some(method) = selected { d.insert_temp(key, method); }
+                else { d.remove::<&'static str>(key); });
+            ui.separator();
+            report_row(ui, "Total invoice payments and deposits", total, true);
+            let refunds = self.d.ops.refunds.iter().filter(|r| r.date >= self.from && r.date <= self.to);
+            eframe::egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), ui.make_persistent_id("receipt_refunds"), false).show_header(ui, |ui| {
+                report_row(ui, "Customer refunds paid", refunds.clone().map(|r| r.amount).sum(), false);
+            }).body(|ui| {
+                for r in refunds {
+                    let reference = format!("REF-{}", r.id);
+                    let target = self.d.journal.iter().position(|e| e.reference == reference).map(crate::records::Target::Journal);
+                    report_source_row(ui, &r.date, &reference, r.amount, target, &mut open);
+                }
+            });
+            muted(ui, "Cash amounts reflect rounding. Interest receipts appear in the bank ledger.");
+        });
+        match open {
+            Some(crate::records::Target::Document(id)) => self.open_account_invoice(id, true),
+            Some(crate::records::Target::Customer(id)) => self.open_report_customer(id),
+            Some(target) => self.open_record(target, false),
+            None => {}
+        }
     }
+}
+
+fn report_source_row(ui: &mut Ui, date: &str, label: &str, amount: i64, target: Option<crate::records::Target>, open: &mut Option<crate::records::Target>) {
+    ui.horizontal_wrapped(|ui| {
+        muted(ui, date);
+        if let Some(target) = target {
+            if ui.link(label).clicked() { *open = Some(target); }
+        } else { ui.label(label); }
+        ui.label(money(amount));
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statement_preview_aligns_dated_payments_with_their_column() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        app.d = Data::demo();
+        app.d.invoices.truncate(1);
+        let invoice = &mut app.d.invoices[0];
+        invoice.status = "Posted".into();
+        invoice.date = "2026-01-01".into();
+        invoice.number = "INV-PREVIEW".into();
+        app.work.party = invoice.customer;
+        app.from = "2026-01-01".into();
+        app.to = "2026-01-31".into();
+        app.d.payments = vec![
+            Payment { id: 1, invoice: invoice.id, date: "2026-01-11".into(), amount: 3000,
+                method: "Cheque".into(), reference: String::new() },
+            Payment { id: 2, invoice: invoice.id, date: "2026-02-01".into(), amount: 4000,
+                method: "Cash".into(), reference: String::new() },
+        ];
+        let output = ctx.run(RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1080., 740.))),
+            ..Default::default()
+        }, |ctx| {
+            CentralPanel::default().show(ctx, |ui| app.statement_form(ui));
+        });
+        let labels = |value: &str| output.shapes.iter().filter_map(|shape| match &shape.shape {
+            Shape::Text(text) if text.galley.job.text == value => {
+                Some(text.galley.rect.translate(text.pos.to_vec2()))
+            }
+            _ => None,
+        }).collect::<Vec<_>>();
+        let header = labels("Payments / credits")[0];
+        let invoice = labels("Invoice INV-PREVIEW")[0];
+        let payment = labels("Payment (Cheque)")[0];
+        let amount = labels("$30.00");
+        assert_eq!(amount.len(), 2); // summary and individual payment
+        assert!(amount.iter().all(|amount| (header.right() - amount.right()).abs() <= 1.));
+        assert!(payment.left() > invoice.left() && payment.top() > invoice.top());
+        assert!(labels("Payment (Cash)").is_empty());
+    }
+
     #[test]
     fn expanded_workspaces_and_document_controls_render() {
         let ctx = Context::default();
@@ -5651,5 +7248,34 @@ mod export_tests {
         assert!(csv.contains(",101,Sales and other revenue,10000"));
         assert!(csv.contains(",104,Adjustments added,200"));
         assert!(csv.contains(",109,Net before other credits,1500"));
+    }
+
+    #[test]
+    fn expense_line_hst_auto_calculates_until_manual_override() {
+        let mut line = PurchaseEdit::default();
+        line.net = "100.00".into();
+        line.refresh_hst(Some(1300));
+        assert_eq!(line.hst, "13.00");
+        line.net = "50.00".into();
+        line.refresh_hst(Some(1300));
+        assert_eq!(line.hst, "6.50");
+        line.hst = "9.99".into();
+        line.hst_manual = true;
+        line.net = "200.00".into();
+        line.refresh_hst(Some(1300));
+        assert_eq!(line.hst, "9.99");
+        line.hst_manual = false;
+        line.refresh_hst(Some(1300));
+        assert_eq!(line.hst, "26.00");
+        line.net.clear();
+        line.refresh_hst(Some(1300));
+        assert_eq!(line.hst, "0.00");
+        let account = |kind: &str, active: bool, reporting_class: &str| Account {
+            name: "Test".into(), kind: kind.into(), cash: false, active, reporting_class: reporting_class.into(),
+            sales_category: String::new(),
+        };
+        assert!(eligible_expense_account(&account("Expense", true, "COGS")));
+        assert!(!eligible_expense_account(&account("Asset", true, "COGS")));
+        assert!(!eligible_expense_account(&account("Expense", false, "COGS")));
     }
 }

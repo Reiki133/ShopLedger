@@ -33,6 +33,8 @@ fn sell(d: &mut Data, number: &str, net: i64, date: &str) -> u64 {
             taxable: true,
             hours: 50,
             employee: "Technician".into(),
+            vehicle: None,
+            service_package: None,
         }],
         discount: 0,
         rate: d.tax_rate(date),
@@ -57,7 +59,7 @@ fn purchase(d: &mut Data, net: i64, hst: i64, paid: bool) -> u64 {
             claimable: 100,
             paid,
             memo: "Purchase".into(),
-            voided: false,
+            voided: false, customer: None, vehicle: None, invoice: None,
         },
         vec![PurchaseLine {
             expense: 0,
@@ -296,7 +298,7 @@ fn purchase_lines_preserve_partial_itcs() {
         claimable: 0,
         paid: true,
         memo: String::new(),
-        voided: false,
+        voided: false, customer: None, vehicle: None, invoice: None,
     };
     d.book_purchase(
         e,
@@ -387,8 +389,9 @@ fn monthly_interest_compounds_and_never_repeats() {
     d.pay_interest(charge, 170, "Bank account", "2027-03-02")
         .unwrap();
     assert_eq!(d.interest_due(id), 172);
-    let rows = d.statement_rows(1, None);
-    assert!(rows.iter().any(|r| r.0 == "2027-03-02" && r.3 == -170));
+    let statement = crate::statement::Statement::new(&d, 1, None, "2027-03-01", "2027-03-02");
+    assert!(statement.items.iter().filter(|item| item.kind == "Interest")
+        .flat_map(|item| &item.applications).any(|a| a.date == "2027-03-02" && a.amount == 170));
     balanced(&d);
 }
 #[test]
@@ -807,7 +810,7 @@ fn full_mixed_purchase_return_reverses_each_cost_account() {
         claimable: 0,
         paid: true,
         memo: String::new(),
-        voided: false,
+        voided: false, customer: None, vehicle: None, invoice: None,
     };
     let id = d
         .book_purchase(
@@ -980,6 +983,8 @@ fn invoice_lines_post_to_the_configured_revenue_accounts() {
         taxable: true,
         hours: 0,
         employee: String::new(),
+        vehicle: None,
+        service_package: None,
     });
     invoice.discount = 1000;
 

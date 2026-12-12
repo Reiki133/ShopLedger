@@ -2,6 +2,78 @@ use super::*;
 use chrono::{Days, Months};
 use std::collections::{BTreeMap, BTreeSet};
 
+fn month_index(months: &[Period], date: &str) -> Option<usize> {
+    let index = months.partition_point(|month| month.to.as_str() < date);
+    months.get(index).filter(|month| month.contains(date)).map(|_| index)
+}
+
+fn revenue_trends(data: &Data, months: &[Period], packages: bool) -> Vec<(String, Vec<i64>)> {
+    let mut groups = BTreeMap::<(Option<u64>, String), (String, Vec<i64>)>::new();
+    for invoice in data.invoices.iter().filter(|i| i.status == "Posted" && !data.is_estimate(i)
+        && !i.imported && !data.ops.imported_openings.contains(&i.id)) {
+        let Some(index) = month_index(months, &invoice.date) else { continue };
+        let gross: i128 = invoice.lines.iter().map(|line| i128::from(line.net())).sum();
+        let mut previous = 0_i128;
+        for line in &invoice.lines {
+            let cumulative = previous + i128::from(line.net());
+            // Cumulative allocation keeps each invoice's discount exact to the cent.
+            let amount = if gross > 0 {
+                i128::from(line.net()) - (cumulative * i128::from(invoice.discount) / gross
+                    - previous * i128::from(invoice.discount) / gross)
+            } else { i128::from(line.net()) };
+            previous = cumulative;
+            let (key, label) = if packages {
+                let Some(package) = &line.service_package else { continue };
+                let label = package.id.and_then(|id| data.ops.packages.iter().find(|p| p.id == id))
+                    .map_or(package.name.as_str(), |p| p.name.as_str());
+                ((package.id, if package.id.is_some() { String::new() } else { label.to_owned() }), label.to_owned())
+            } else {
+                let label = format!("{} [{}]", line.description.trim(), line.category.trim());
+                ((None, label.to_lowercase()), label)
+            };
+            let (_, values) = groups.entry(key).or_insert_with(|| (label, vec![0; months.len()]));
+            values[index] = values[index].saturating_add(amount.clamp(i64::MIN as i128, i64::MAX as i128) as i64);
+        }
+    }
+    let mut rows = groups.into_values().collect::<Vec<_>>();
+    rows.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    rows
+}
+
+fn monthly_trend_table(ui: &mut Ui, name: &str, months: &[Period], rows: &[(String, Vec<i64>)], selected: &mut Option<String>) {
+    table_export(ui, name, || {
+        let mut header = vec!["Name".into()];
+        header.extend(months.iter().map(|m| m.label.clone()));
+        header.push("Latest month change".into());
+        std::iter::once(header).chain(rows.iter().map(|(label, values)| {
+            let mut row = vec![label.clone()];
+            row.extend(values.iter().copied().map(decimal));
+            row.push(monthly_change(values).map(decimal).unwrap_or_default());
+            row
+        })).collect()
+    });
+    ScrollArea::horizontal().id_salt(name).show(ui, |ui| {
+        Grid::new((name, "monthly")).striped(true).spacing(vec2(16., 6.)).show(ui, |ui| {
+            ui.label(RichText::new("Name").strong());
+            for month in months { numeric_cell(ui, month.label.clone(), true, 95.); }
+            numeric_cell(ui, "Latest change".into(), true, 100.);
+            ui.end_row();
+            for (label, values) in rows {
+                if ui.selectable_label(selected.as_ref() == Some(label), label).clicked() {
+                    *selected = (selected.as_ref() != Some(label)).then(|| label.clone());
+                }
+                for &amount in values { numeric_cell(ui, money(amount), false, 95.); }
+                let change = monthly_change(values).map(money).unwrap_or_else(|| "—".into());
+                numeric_cell(ui, change, false, 100.);
+                ui.end_row();
+            }
+        });
+    });
+}
+fn monthly_change(values: &[i64]) -> Option<i64> {
+    match values { [.., previous, latest] => Some(latest.saturating_sub(*previous)), _ => None }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
     Sales = 0,
@@ -109,7 +181,7 @@ impl Period {
         ))
     }
 
-    fn comparison(&self, mode: usize) -> Option<Self> {
+    pub(super) fn comparison(&self, mode: usize) -> Option<Self> {
         let (from, to) = self.dates()?;
         let (label, from, to) = if mode == 1 {
             (
@@ -370,6 +442,77 @@ struct Expansion {
     transactions: BTreeSet<(String, usize)>,
 }
 
+fn pnl_rows(
+    data: &Data,
+    matrix: &Matrix<'_>,
+    periods: &[Period],
+    variance: bool,
+    expanded: &Expansion,
+) -> Vec<Vec<String>> {
+    let mut header = vec!["Stage".into(), "Account".into(), "Date".into(), "Reference".into()];
+    header.extend(periods.iter().map(|p| format!("{} ({} to {})", p.label, p.from, p.to)));
+    if variance {
+        header.push("Change (percentage points for margins)".into());
+    }
+    let mut rows = vec![header];
+    let amount_row = |stage: &str, account: &str, date: &str, reference: &str, amounts: &[i64]| {
+        let mut row = vec![stage.into(), account.into(), date.into(), reference.into()];
+        row.extend(amounts.iter().copied().map(decimal));
+        if variance {
+            row.push(decimal(amounts[0] - amounts[1]));
+        }
+        row
+    };
+    for &stage in ROWS {
+        match stage {
+            Row::Section(section) => {
+                let label = section_label(section);
+                let amounts = matrix.totals.iter().map(|p| p.section(section)).collect::<Vec<_>>();
+                rows.push(amount_row(label, "", "", "", &amounts));
+                if !expanded.sections.contains(&(section as usize)) {
+                    continue;
+                }
+                for account in matrix.accounts.values().filter(|a| a.section == section) {
+                    rows.push(amount_row(label, account.name, "", "", &account.amounts));
+                    if expanded.accounts.contains(account.name) {
+                        for (index, amount) in account.entries(data) {
+                            let entry = &data.journal[index];
+                            let amounts = periods.iter().map(|p| {
+                                if p.contains(&entry.date) { amount } else { 0 }
+                            }).collect::<Vec<_>>();
+                            rows.push(amount_row(label, account.name, &entry.date, &entry.reference, &amounts));
+                        }
+                    }
+                }
+            }
+            Row::Money(label, get) => {
+                let amounts = matrix.totals.iter().copied().map(get).collect::<Vec<_>>();
+                rows.push(amount_row(label, "", "", "", &amounts));
+            }
+            Row::Margin(label, get) => {
+                let values = matrix.totals.iter().copied().map(get).collect::<Vec<_>>();
+                let mut row = vec![label.into(), String::new(), String::new(), String::new()];
+                row.extend(values.iter().copied().map(margin_text));
+                if variance {
+                    row.push(values[0].zip(values[1]).map_or_else(String::new, |(a, b)| format!("{:.1}", a - b)));
+                }
+                rows.push(row);
+            }
+        }
+    }
+    rows
+}
+
+impl AccountActivity<'_> {
+    fn entries(&self, data: &Data) -> Vec<(usize, i64)> {
+        let mut entries = self.transactions.iter().map(|(&i, &n)| (i, n)).collect::<Vec<_>>();
+        entries.sort_unstable_by_key(|&(index, _)| {
+            std::cmp::Reverse((&data.journal[index].date, index))
+        });
+        entries
+    }
+}
+
 impl ShopApp {
     pub(super) fn open_pnl_period(&mut self, from: String, to: String, preset: usize) {
         self.navigate_page(6);
@@ -383,9 +526,60 @@ impl ShopApp {
     pub(super) fn monthly_margin_kpis(&mut self, ui: &mut Ui) {
         let months = Period::new("", &self.from, &self.to).months();
         let totals = Matrix::new(&self.d, &months, false).totals;
+        let titles = [
+            "Op. sales", "COGS", "Gross profit", "Gross margin", "SG&A", "Op. profit",
+            "Op. margin", "Other revenue", "Other expenses", "Total revenue", "Total costs",
+            "Net profit", "Net margin",
+        ];
+        let cells = |profit: Profit, amount: fn(i64) -> String| {
+            [
+                amount(profit.section(Section::Sales)),
+                amount(profit.section(Section::DirectCosts)),
+                amount(profit.gross()),
+                margin_text(profit.gross_margin()),
+                amount(profit.section(Section::Overhead)),
+                amount(profit.operating()),
+                margin_text(profit.operating_margin()),
+                amount(profit.section(Section::OtherIncome)),
+                amount(profit.section(Section::OtherExpenses)),
+                amount(profit.revenue()),
+                amount(profit.costs()),
+                amount(profit.net()),
+                margin_text(profit.net_margin()),
+            ]
+        };
         let mut open = None;
         card().show(ui, |ui| {
             ui.label(RichText::new("Monthly margin analysis").size(20.).strong());
+            let selected = Period::new("Selected period", &self.from, &self.to);
+            let profit = Matrix::new(&self.d, &[selected], false).totals[0];
+            ui.horizontal_wrapped(|ui| {
+                super::insights_ui::report_kpi(ui, "Total revenue", &money(profit.revenue()), "Before HST");
+                super::insights_ui::report_kpi(ui, "Gross margin", &margin_text(profit.gross_margin()), "After direct costs");
+                super::insights_ui::report_kpi(ui, "Net profit", &money(profit.net()), "After all recognized costs");
+                super::insights_ui::report_kpi(ui, "Net margin", &margin_text(profit.net_margin()), "Net profit ÷ revenue");
+            });
+            ui.add_space(12.);
+            ui.heading("Revenue, costs and profit by month");
+            muted(ui, if months.len() > 12 { "Showing the latest 12 selected months. Select a month to open its Profit & Loss." }
+                else { "Select a month to open its Profit & Loss." });
+            let values = totals.iter().map(|p| [p.revenue(), p.costs(), p.net()]).collect::<Vec<_>>();
+            if let Some(index) = super::insights_ui::monthly_kpi_chart(ui, &months, &values) {
+                open = Some(months[index].clone());
+            }
+            ui.add_space(12.);
+            ui.heading("Monthly details");
+            table_export(ui, "monthly-kpis", || {
+                let mut header = vec!["Month".into(), "From".into(), "To".into()];
+                header.extend(titles.map(str::to_owned));
+                let mut rows = vec![header];
+                for (month, &profit) in months.iter().zip(&totals).rev() {
+                    let mut row = vec![month.label.clone(), month.from.clone(), month.to.clone()];
+                    row.extend(cells(profit, decimal));
+                    rows.push(row);
+                }
+                rows
+            });
             muted(
                 ui,
                 "Select a month to open its staged P&L and trace the postings.",
@@ -400,21 +594,7 @@ impl ShopApp {
                         .striped(true)
                         .show(ui, |ui| {
                             muted(ui, "MONTH");
-                            for title in [
-                                "Op. sales",
-                                "COGS",
-                                "Gross profit",
-                                "Gross margin",
-                                "SG&A",
-                                "Op. profit",
-                                "Op. margin",
-                                "Other revenue",
-                                "Other expenses",
-                                "Total revenue",
-                                "Total costs",
-                                "Net profit",
-                                "Net margin",
-                            ] {
+                            for title in titles {
                                 numeric_cell(ui, title.into(), true, 82.);
                             }
                             ui.end_row();
@@ -426,21 +606,7 @@ impl ShopApp {
                                 {
                                     open = Some(month.clone());
                                 }
-                                for value in [
-                                    money(profit.section(Section::Sales)),
-                                    money(profit.section(Section::DirectCosts)),
-                                    money(profit.gross()),
-                                    margin_text(profit.gross_margin()),
-                                    money(profit.section(Section::Overhead)),
-                                    money(profit.operating()),
-                                    margin_text(profit.operating_margin()),
-                                    money(profit.section(Section::OtherIncome)),
-                                    money(profit.section(Section::OtherExpenses)),
-                                    money(profit.revenue()),
-                                    money(profit.costs()),
-                                    money(profit.net()),
-                                    margin_text(profit.net_margin()),
-                                ] {
+                                for value in cells(profit, money) {
                                     numeric_cell(ui, value, false, 82.);
                                 }
                                 ui.end_row();
@@ -527,6 +693,9 @@ impl ShopApp {
         ui.add_space(10.);
         card().show(ui, |ui| {
             ui.label(RichText::new("Staged profit & loss").size(20.).strong());
+            table_export(ui, "profit-and-loss", || {
+                pnl_rows(&self.d, &matrix, &periods, variance, &expansion)
+            });
             muted(ui, "Expand a section, account, and transaction to see the source lines in place.");
             if variance {
                 muted(ui, &format!("Comparison: {} to {}. Δ = selected minus comparison; margins use percentage points.", periods[1].from, periods[1].to));
@@ -611,12 +780,8 @@ impl ShopApp {
         }
         expanded.accounts.insert(name.to_owned());
 
-        let mut entries = activity.transactions.iter().collect::<Vec<_>>();
-        entries.sort_unstable_by_key(|(&index, _)| {
-            std::cmp::Reverse((&self.d.journal[index].date, index))
-        });
         let mut source_to_open = None;
-        for (&index, &amount) in entries {
+        for (index, amount) in activity.entries(&self.d) {
             let entry = &self.d.journal[index];
             let key = (name.to_owned(), index);
             let mut open = expanded.transactions.contains(&key);
@@ -672,7 +837,150 @@ impl ShopApp {
         target
     }
 
-    pub(super) fn billed_hours_report(&mut self, ui: &mut Ui) {
+    pub(super) fn export_hst_report(&self, ui: &mut Ui) {
+        table_export(ui, "hst-working-paper", || {
+            let r = self.d.tax_summary(&self.from, &self.to);
+            let (_, _, excluded) = self.d.hst_activity(&self.from, &self.to);
+            let instalments = cents(&self.work.instalments).unwrap_or(0);
+            let rebates = cents(&self.work.rebates).unwrap_or(0);
+            let net = r.net - instalments - rebates;
+            let mut rows = vec![vec!["From".into(), "To".into(), "Line".into(),
+                "Description".into(), "Amount (CAD)".into()]];
+            for (line, label, value) in [
+                (101, "Sales and other revenue", r.revenue),
+                (103, "GST/HST collected or collectible", r.hst),
+                (104, "Adjustments added", r.added),
+                (105, "Total HST and adjustments", r.hst + r.added),
+                (106, "Eligible input tax credits", r.itc),
+                (107, "Adjustments deducted", r.deducted),
+                (108, "ITCs and adjustments", r.itc + r.deducted),
+                (109, "Net tax before other credits", r.net),
+                (110, "Instalments / annual filer payments", instalments),
+                (111, "Other eligible rebates", rebates),
+                if net >= 0 { (115, "Estimated payment due", net) }
+                else { (114, "Estimated refund", net.abs()) },
+            ] {
+                rows.push(vec![self.from.clone(), self.to.clone(), line.to_string(),
+                    label.into(), decimal(value)]);
+            }
+            if excluded > 0 {
+                rows.push(vec![self.from.clone(), self.to.clone(), String::new(),
+                    format!("{excluded} unclassified manual HST posting(s) excluded"), String::new()]);
+            }
+            rows
+        });
+    }
+
+    pub(super) fn export_balance_sheet(&self, ui: &mut Ui) {
+        table_export(ui, "balance-sheet", || {
+            let mut rows = vec![vec!["As of".into(), "Group".into(), "Account".into(), "Amount".into()]];
+            let balances = self.d.trial_balance("0000", &self.to);
+            let mut assets = 0;
+            let profit = self.d.revenue("0000", &self.to) - self.d.costs("0000", &self.to);
+            let mut liabilities_and_equity = profit;
+            for group in ["Assets", "Liabilities", "Equity"] {
+                for (name, kind, n) in &balances {
+                    let amount = match (group, kind.as_str()) {
+                        ("Assets", "Asset" | "Contra asset") => {
+                            assets += *n;
+                            *n
+                        }
+                        ("Liabilities", "Liability") | ("Equity", "Equity") => {
+                            liabilities_and_equity -= *n;
+                            -*n
+                        }
+                        _ => continue,
+                    };
+                    rows.push(vec![self.to.clone(), group.into(), name.clone(), decimal(amount)]);
+                }
+            }
+            for (group, label, amount) in [
+                ("Equity", "Accumulated profit / loss", profit),
+                ("Total", "Total assets", assets),
+                ("Total", "Total liabilities and equity", liabilities_and_equity),
+                ("Total", "Balance difference", assets - liabilities_and_equity),
+            ] {
+                rows.push(vec![self.to.clone(), group.into(), label.into(), decimal(amount)]);
+            }
+            rows
+        });
+    }
+
+    pub(super) fn export_receipts_report(&self, ui: &mut Ui) {
+        table_export(ui, "payments-by-method", || {
+            let period = Period::new("", &self.from, &self.to);
+            let mut rows = vec![vec!["From".into(), "To".into(), "Payment method".into(), "Amount".into()]];
+            let mut add = |label: &str, n| {
+                rows.push(vec![self.from.clone(), self.to.clone(), label.into(), decimal(n)]);
+            };
+            let mut total = 0;
+            for method in ["Cash", "Cheque", "Credit card", "Debit", "E-transfer"] {
+                let payments = self.d.payments.iter()
+                    .filter(|p| p.method == method && period.contains(&p.date))
+                    .map(|p| self.d.received(p)).sum::<i64>();
+                let deposits = self.d.ops.deposits.iter()
+                    .filter(|p| p.method == method && period.contains(&p.date))
+                    .map(|p| p.amount).sum::<i64>();
+                add(method, payments + deposits);
+                total += payments + deposits;
+            }
+            add("Total invoice payments and deposits", total);
+            let refunds = self.d.ops.refunds.iter().filter(|r| period.contains(&r.date))
+                .map(|r| r.amount).sum();
+            add("Customer refunds paid", refunds);
+            rows
+        });
+    }
+
+    pub(super) fn monthly_line_revenue(&mut self, ui: &mut Ui, packages: bool) {
+        let title = if packages { "Service Package Revenue" } else { "Item Revenue" };
+        card().show(ui, |ui| {
+            ui.heading(title);
+            self.monthly_trend_range(ui);
+            muted(ui, if packages {
+                "Only lines added from a service package after attribution was introduced are counted. Older invoices are not guessed."
+            } else {
+                "Items are grouped by the description and category on the invoice. Package components are included here too."
+            });
+            muted(ui, "Posted invoice revenue before HST, after allocated invoice discounts. Excludes historical opening balances and separate credits.");
+            let months = Period::new("", &self.from, &self.to).months();
+            let rows = revenue_trends(&self.d, &months, packages);
+            if rows.is_empty() { muted(ui, "No matching invoice lines in this period."); return; }
+            let sum = |index| rows.iter().map(|(_, values)| values[index]).sum::<i64>();
+            let last = months.len() - 1;
+            let context = &months[last].label;
+            ui.horizontal_wrapped(|ui| {
+                super::insights_ui::report_kpi(ui, "Latest month", &money(sum(last)), context);
+                if last > 0 {
+                    let change = sum(last).saturating_sub(sum(last - 1));
+                    super::insights_ui::report_kpi(ui, "Month-over-month change", &money(change), &format!("vs {}", months[last - 1].label));
+                }
+            });
+            let key = ui.make_persistent_id(("revenue_series", packages));
+            let mut selected = ui.data(|d| d.get_temp::<String>(key)).filter(|name| rows.iter().any(|(label, _)| label == name));
+            let all = (0..months.len()).map(sum).collect::<Vec<_>>();
+            let trend = rows.iter().find(|(label, _)| Some(label) == selected.as_ref()).map_or(all.as_slice(), |(_, series)| series);
+            super::insights_ui::trend_lines(ui, &months, &[(selected.as_deref().unwrap_or("All revenue"), trend)], false);
+            ui.horizontal_wrapped(|ui| {
+                muted(ui, "Select a row name to chart that series. Partial months reflect the selected dates.");
+                if selected.is_some() && ui.button("Show all revenue").clicked() { selected = None; }
+            });
+            monthly_trend_table(ui, if packages { "service-package-revenue" } else { "item-revenue" }, &months, &rows, &mut selected);
+            ui.data_mut(|d| if let Some(selected) = selected { d.insert_temp(key, selected); } else { d.remove::<String>(key); });
+        });
+    }
+
+    fn monthly_trend_range(&mut self, ui: &mut Ui) {
+        if ui.small_button("Last 12 months").clicked() {
+            let today = Local::now().date_naive();
+            self.from = today.with_day(1).unwrap().checked_sub_months(Months::new(11)).unwrap().to_string();
+            self.to = today.to_string();
+            self.period = 3;
+        }
+    }
+
+    pub(super) fn billed_hours_report(&mut self, ui: &mut Ui, only_employee: Option<&str>) {
+        if only_employee.is_none() { self.monthly_trend_range(ui); }
         let mut staff = BTreeMap::<Option<&str>, BTreeMap<(&str, u64), Vec<&Line>>>::new();
         for invoice in self.d.invoices.iter().filter(|invoice| {
             invoice.status == "Posted" && invoice.date >= self.from && invoice.date <= self.to
@@ -683,6 +991,9 @@ impl ShopApp {
                 .filter(|line| line.category == "Labour")
             {
                 let employee = line.employee.trim();
+                if only_employee.is_some_and(|name| name != employee) {
+                    continue;
+                }
                 staff
                     .entry((!employee.is_empty()).then_some(employee))
                     .or_default()
@@ -692,35 +1003,124 @@ impl ShopApp {
             }
         }
         let mut open = None;
+        let mut customer_to_open = None;
+        let mut vehicle_to_open = None;
+        let mut employee_to_open = None;
         let hours = |line: &Line| line.hours * line.qty;
         card().show(ui, |ui| {
-            ui.heading("Billed hours by employee");
-            muted(ui, "Expand an employee, then an invoice. Billed hours are hours per unit multiplied by quantity, not time-clock hours.");
+            if only_employee.is_some() {
+                let total = staff.values().flat_map(|invoices| invoices.values().flatten()).map(|line| hours(line)).sum::<i64>();
+                let count = staff.values().map(BTreeMap::len).sum::<usize>();
+                ui.horizontal_wrapped(|ui| {
+                    customer_metric(ui, "BILLED HOURS", &format!("{:.2} h", total as f64 / 100.));
+                    customer_metric(ui, "INVOICES", &count.to_string());
+                });
+                ui.heading("Assigned invoice work");
+            } else {
+                ui.heading("Billed hours by employee");
+                let months = Period::new("", &self.from, &self.to).months();
+                let mut by_employee = self.d.ops.employees.iter().map(|name| (name.as_str(), vec![0_i64; months.len()])).collect::<BTreeMap<_, _>>();
+                for (&employee, invoices) in &staff {
+                    let Some(employee) = employee else { continue };
+                    let values = by_employee.entry(employee).or_insert_with(|| vec![0; months.len()]);
+                    for (&(date, _), lines) in invoices {
+                        if let Some(index) = month_index(&months, date) {
+                            values[index] += lines.iter().map(|l| hours(l)).sum::<i64>();
+                        }
+                    }
+                }
+                if !months.is_empty() && !by_employee.is_empty() {
+                    ui.heading("Monthly employee comparison");
+                    muted(ui, "Billed labour hours, not time worked. Select employee names to isolate a trend.");
+                    let key = ui.make_persistent_id(("employee_trend_hidden", &self.work.companies.active));
+                    let mut hidden = ui.data(|d| d.get_temp::<std::collections::BTreeSet<String>>(key)).unwrap_or_default();
+                    ui.horizontal_wrapped(|ui| {
+                        for &name in by_employee.keys() {
+                            let mut visible = !hidden.contains(name);
+                            if ui.checkbox(&mut visible, name).changed() {
+                                if visible { hidden.remove(name); } else { hidden.insert(name.into()); }
+                            }
+                        }
+                    });
+                    let series = by_employee.iter().filter(|(name, _)| !hidden.contains(**name))
+                        .map(|(&name, values)| (name, values.as_slice())).collect::<Vec<_>>();
+                    super::insights_ui::trend_lines(ui, &months, &series, true);
+                    ui.data_mut(|d| d.insert_temp(key, hidden));
+                }
+            }
+            table_export(ui, "billed-hours", || {
+                let mut rows = vec![["Employee", "Date", "Invoice", "Customer", "Vehicle",
+                    "Description", "Hours per unit", "Quantity", "Billed hours"].map(str::to_owned).to_vec()];
+                for (employee, invoices) in &staff {
+                    for (&(date, id), lines) in invoices.iter().rev() {
+                        let Some(invoice) = self.d.invoices.iter().find(|i| i.id == id) else { continue };
+                        for line in lines {
+                            rows.push(vec![
+                                employee.unwrap_or("Unassigned").into(), date.into(), invoice.number.clone(),
+                                 self.d.customer(invoice.customer), self.d.linked_vehicle_name(Some(invoice.customer), Some(invoice.effective_vehicle(line))),
+                                line.description.clone(), decimal(line.hours), line.qty.to_string(), decimal(hours(line)),
+                            ]);
+                        }
+                    }
+                }
+                rows
+            });
+            muted(ui, if only_employee.is_some() {
+                "Expand an invoice to see assigned labour. Billed hours are not time-clock or payroll hours."
+            } else {
+                "Expand an employee, then an invoice. Billed hours are hours per unit multiplied by quantity, not time-clock hours."
+            });
             if staff.is_empty() {
                 muted(ui, "No billed labour in this period.");
             }
             for (employee, invoices) in staff {
                 let total = invoices.values().flatten().map(|line| hours(line)).sum::<i64>();
-                CollapsingHeader::new(format!("{}  |  {:.2} h", employee.unwrap_or("Unassigned"), total as f64 / 100.))
-                    .id_salt(("hours_employee", employee))
-                    .show(ui, |ui| {
+                let show_invoices = |ui: &mut Ui| {
+                        if let Some(name) = employee.filter(|_| only_employee.is_none()) {
+                            if ui.link("Open employee card").clicked() { employee_to_open = Some(name.to_owned()); }
+                        }
                         for ((date, id), lines) in invoices.into_iter().rev() {
                             let Some(invoice) = self.d.invoices.iter().find(|invoice| invoice.id == id) else { continue };
                             let total = lines.iter().map(|line| hours(line)).sum::<i64>();
-                            CollapsingHeader::new(format!("{}  |  {}  |  {}  |  {}  |  {:.2} h",
-                                invoice.number, date, self.d.customer(invoice.customer), self.d.vehicle_name(invoice), total as f64 / 100.))
-                                .id_salt(("hours_invoice", employee, id)).show(ui, |ui| {
-                                    if ui.link("Open invoice").clicked() { open = Some(id); }
+                             CollapsingHeader::new(format!("{}  |  {}  |  {}  |  {:.2} h",
+                                 invoice.number, date, self.d.vehicle_name(invoice), total as f64 / 100.))
+                                 .id_salt(("hours_invoice", employee, id)).show(ui, |ui| {
+                                     ui.horizontal_wrapped(|ui| {
+                                         if customer_link(ui, &self.d.customer(invoice.customer), 14.).on_hover_text("Open customer card").clicked() {
+                                             customer_to_open = Some(invoice.customer);
+                                         }
+                                         if ui.link("Open invoice").clicked() { open = Some(id); }
+                                         let vehicles = lines.iter().map(|line| invoice.effective_vehicle(line))
+                                             .collect::<std::collections::BTreeSet<_>>();
+                                         for index in vehicles {
+                                             let name = self.d.linked_vehicle_name(Some(invoice.customer), Some(index));
+                                             if !name.is_empty() && customer_link(ui, &name, 13.).on_hover_text("Open vehicle card").clicked() {
+                                                 vehicle_to_open = Some(crate::records::Target::Vehicle(invoice.customer, index));
+                                             }
+                                         }
+                                     });
                                     for line in lines {
-                                        ui.label(format!("{}: {:.2} h per unit × {} = {:.2} h", line.description,
+                                         ui.label(format!("{}: {:.2} h per unit × {} = {:.2} h", self.d.line_description(invoice, line),
                                             line.hours as f64 / 100., line.qty, hours(line) as f64 / 100.));
                                     }
                                 });
                         }
-                    });
+                };
+                if only_employee.is_some() {
+                    ui.scope(show_invoices);
+                } else {
+                    CollapsingHeader::new(format!("{}  |  {:.2} h", employee.unwrap_or("Unassigned"), total as f64 / 100.))
+                        .id_salt(("hours_employee", employee)).show(ui, show_invoices);
+                }
             }
         });
-        if let Some(id) = open {
+        if let Some(name) = employee_to_open {
+            self.open_employee_card(&name);
+        } else if let Some(target) = vehicle_to_open {
+            self.open_record(target, false);
+        } else if let Some(id) = customer_to_open {
+            self.open_report_customer(id);
+        } else if let Some(id) = open {
             self.open_record(crate::records::Target::Document(id), false);
         }
     }
@@ -740,6 +1140,44 @@ pub(super) fn margin_note(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monthly_revenue_allocates_discounts_and_tracks_saved_package_identity() {
+        let mut data = Data::demo();
+        let mut invoice = data.invoices[0].clone();
+        invoice.status = "Posted".into();
+        invoice.imported = false;
+        invoice.date = "2026-01-12".into();
+        invoice.discount = 101;
+        let mut line = invoice.lines[0].clone();
+        line.description = "Shop labour".into();
+        line.category = "Labour".into();
+        line.qty = 1;
+        line.price = 1000;
+        line.service_package = Some(ServicePackageRef { id: Some(123), name: "Original name".into() });
+        let mut other = line.clone();
+        other.description = "Washer".into();
+        other.category = "Parts".into();
+        other.service_package = None;
+        invoice.lines = vec![line, other];
+        let mut next = invoice.clone();
+        next.id += 1;
+        next.date = "2026-03-11".into();
+        next.lines[0].service_package.as_mut().unwrap().name = "Renamed package".into();
+        let mut draft = next.clone();
+        draft.id += 1;
+        draft.status = "Draft".into();
+        data.invoices = vec![invoice, next, draft];
+        data.ops.imported_openings.clear();
+        let months = Period::new("", "2026-01-01", "2026-03-31").months();
+        let packages = revenue_trends(&data, &months, true);
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].1, [950, 0, 950]);
+        let items = revenue_trends(&data, &months, false);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items.iter().map(|(_, values)| values[0]).sum::<i64>(), 1899);
+        assert_eq!(monthly_change(&items[0].1), Some(950));
+    }
 
     #[test]
     fn report_transaction_shows_invoice_lines_without_ledger_columns() {
@@ -988,5 +1426,24 @@ mod tests {
         let matrix = Matrix::new(&data, &all_columns, true);
         assert_eq!(matrix.accounts["Sales"].amounts, [500, 0, 500, 0]);
         assert_eq!(matrix.accounts["Sales"].transactions.get(&0), Some(&500));
+
+        let expanded = Expansion {
+            sections: BTreeSet::from([Section::Sales as usize]),
+            accounts: BTreeSet::from(["Sales".into()]),
+            ..Default::default()
+        };
+        let rows = pnl_rows(&data, &matrix, &all_columns, false, &expanded);
+        assert!(rows[0][5].contains("2024-01-20 to 2024-01-31"));
+        assert_eq!(&rows[3][1..], &["Sales", "2024-02-29", "INV-1", "5.00", "0.00", "5.00", "0.00"]);
+        assert!(rows.iter().all(|row| row.len() == rows[0].len()));
+
+        let periods = [all_columns[0].clone(), prior];
+        let mut comparison = Matrix::new(&data, &periods, true);
+        comparison.totals[1] = Profit([1000, 200, 0, 0, 0]);
+        let rows = pnl_rows(&data, &comparison, &periods, true, &Expansion::default());
+        assert!(rows[0][5].contains("Previous period"));
+        assert_eq!(&rows[1][4..], &["5.00", "10.00", "-5.00"]);
+        assert_eq!(&rows[4][4..], &["100.0%", "80.0%", "20.0"]);
+        assert!(rows.iter().all(|row| row.len() == rows[0].len()));
     }
 }

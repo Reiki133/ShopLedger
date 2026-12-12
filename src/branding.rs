@@ -174,6 +174,8 @@ pub fn sample(
                 taxable: true,
                 hours: 100,
                 employee: String::new(),
+                vehicle: None,
+                service_package: None,
             },
             Line {
                 description: "Sample replacement part".into(),
@@ -183,6 +185,8 @@ pub fn sample(
                 taxable: true,
                 hours: 0,
                 employee: String::new(),
+                vehicle: None,
+                service_package: None,
             },
         ],
         discount: 0,

@@ -104,6 +104,15 @@ pub struct Line {
     pub taxable: bool,
     pub hours: i64,
     pub employee: String,
+    #[serde(default)]
+    pub vehicle: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_package: Option<ServicePackageRef>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ServicePackageRef {
+    pub id: Option<u64>,
+    pub name: String,
 }
 impl Line {
     pub fn net(&self) -> i64 {
@@ -155,6 +164,45 @@ impl Invoice {
     pub fn total(&self) -> i64 {
         self.subtotal().saturating_add(self.hst())
     }
+    pub fn effective_vehicle(&self, line: &Line) -> usize {
+        line.vehicle.unwrap_or(self.vehicle)
+    }
+    pub fn vehicle_indexes(&self) -> Vec<usize> {
+        let mut out = vec![self.vehicle];
+        for line in &self.lines {
+            let index = self.effective_vehicle(line);
+            if !out.contains(&index) {
+                out.push(index);
+            }
+        }
+        out
+    }
+    pub fn vehicle_total(&self, vehicle: usize) -> i64 {
+        let mut weights = std::collections::BTreeMap::<usize, (i128, i128)>::new();
+        for line in &self.lines {
+            let weight = weights.entry(self.effective_vehicle(line)).or_default();
+            let net = i128::from(line.net());
+            weight.0 += net;
+            if line.taxable { weight.1 += net; }
+        }
+        let gross: i128 = weights.values().map(|w| w.0).sum();
+        let taxable: i128 = weights.values().map(|w| w.1).sum();
+        let (mut net_so_far, mut taxable_so_far) = (0, 0);
+        // Allocate rounding differences by vehicle order so the shares reconcile to the invoice.
+        let share = |amount: i64, before: i128, weight: i128, total: i128| {
+            if total > 0 { ((before + weight) * i128::from(amount) / total - before * i128::from(amount) / total) as i64 }
+            else if vehicle == self.vehicle { amount } else { 0 }
+        };
+        for (index, (net, taxable_net)) in weights {
+            if index == vehicle {
+                return share(self.subtotal(), net_so_far, net, gross)
+                    + share(self.hst(), taxable_so_far, if taxable > 0 { taxable_net } else { net }, if taxable > 0 { taxable } else { gross });
+            }
+            net_so_far += net;
+            taxable_so_far += if taxable > 0 { taxable_net } else { net };
+        }
+        if self.lines.is_empty() && vehicle == self.vehicle { self.total() } else { 0 }
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Payment {
@@ -178,6 +226,12 @@ pub struct Expense {
     pub paid: bool,
     pub memo: String,
     pub voided: bool,
+    #[serde(default)]
+    pub customer: Option<u64>,
+    #[serde(default)]
+    pub vehicle: Option<usize>,
+    #[serde(default)]
+    pub invoice: Option<u64>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Entry {
@@ -310,12 +364,30 @@ impl Data {
             .unwrap_or("Unknown customer".into())
     }
     pub fn vehicle_name(&self, i: &Invoice) -> String {
+        self.linked_vehicle_name(Some(i.customer), Some(i.vehicle))
+    }
+    pub fn document_vehicles(&self, i: &Invoice, searchable: bool) -> String {
         self.customers
             .iter()
             .find(|c| c.id == i.customer)
-            .and_then(|c| c.vehicles.get(i.vehicle))
-            .map(|v| v.name.clone())
+            .map(|c| i.vehicle_indexes().into_iter().filter_map(|k| c.vehicles.get(k)).map(|v| {
+                if searchable { format!("{} {} {}", v.name, v.plate, v.vin) } else { v.name.clone() }
+            }).collect::<Vec<_>>().join(" / "))
             .unwrap_or_default()
+    }
+    pub fn line_description(&self, i: &Invoice, line: &Line) -> String {
+        let index = i.effective_vehicle(line);
+        if index != i.vehicle {
+            let vehicle = self.linked_vehicle_name(Some(i.customer), Some(index));
+            if !vehicle.is_empty() { return format!("{} ({vehicle})", line.description); }
+        }
+        line.description.clone()
+    }
+
+    pub fn valid_invoice_vehicles(&self, i: &Invoice) -> bool {
+        self.customers.iter().any(|c| c.id == i.customer
+            && i.vehicle < c.vehicles.len()
+            && i.lines.iter().all(|l| l.vehicle.is_none_or(|v| v < c.vehicles.len())))
     }
     pub fn paid(&self, id: u64) -> i64 {
         self.payments
@@ -380,12 +452,8 @@ impl Data {
         if i.customer == 0 || i.lines.is_empty() {
             return Err("Choose a customer, vehicle, and at least one line".into());
         }
-        if !self
-            .customers
-            .iter()
-            .any(|c| c.id == i.customer && c.vehicles.get(i.vehicle).is_some())
-        {
-            return Err("Add a vehicle to this customer first".into());
+        if !self.valid_invoice_vehicles(&i) {
+            return Err("Choose vehicles belonging to this customer".into());
         }
         if i.discount < 0 || i.subtotal() < 0 || i.lines.iter().any(|l| l.price < 0 || l.qty < 1) {
             return Err("Check quantities, prices, and discount".into());
@@ -721,6 +789,8 @@ impl Data {
                     taxable: true,
                     hours: 150,
                     employee: "Jamie".into(),
+                    vehicle: None,
+                    service_package: None,
                 }],
                 discount: 0,
                 rate: 1300,
@@ -762,7 +832,7 @@ impl Data {
                 claimable: 100,
                 paid: true,
                 memo: String::new(),
-                voided: false,
+                voided: false, customer: None, vehicle: None, invoice: None,
             })
             .unwrap();
         }
@@ -1470,6 +1540,8 @@ mod tests {
                 taxable: true,
                 hours: 50,
                 employee: "Technician".into(),
+                vehicle: None,
+                service_package: None,
             }],
             discount: 0,
             rate: 1300,
@@ -1556,7 +1628,7 @@ mod tests {
             claimable: 50,
             paid: false,
             memo: String::new(),
-            voided: false,
+            voided: false, customer: None, vehicle: None, invoice: None,
         })
         .unwrap();
         assert_eq!(d.account("HST recoverable", "0000", "9999"), 650);

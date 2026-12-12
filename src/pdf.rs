@@ -1,4 +1,5 @@
 use crate::data::*;
+use crate::statement::{self, Statement};
 use std::path::Path;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Draw {
@@ -67,12 +68,25 @@ fn invoice_document(
     let style = &original.ops.document_style;
     style.validate()?;
     let lines = invoice_lines(d, i, style);
-    let mut header = vec![d.settings.shop.clone()];
-    if !d.settings.address.trim().is_empty() {
-        header.push(d.settings.address.clone());
+    render_document(
+        path,
+        &lines,
+        Some(&BrandPage {
+            style,
+            header: business_header(&d.settings, style),
+            reference: i.number.clone(),
+            statement: None,
+        }),
+    )
+}
+
+fn business_header(settings: &Settings, style: &crate::branding::DocumentStyle) -> Vec<String> {
+    let mut header = vec![settings.shop.clone()];
+    if !settings.address.trim().is_empty() {
+        header.push(settings.address.clone());
     }
     if style.show_contact {
-        let contact = [d.settings.phone.as_str(), d.settings.email.as_str()]
+        let contact = [settings.phone.as_str(), settings.email.as_str()]
             .into_iter()
             .filter(|v| !v.is_empty())
             .collect::<Vec<_>>()
@@ -81,19 +95,137 @@ fn invoice_document(
             header.push(contact);
         }
     }
-    header.push(format!("HST registration: {}", d.settings.hst_number));
+    header.push(format!("HST registration: {}", settings.hst_number));
     if !style.tagline.is_empty() {
         header.push(style.tagline.clone());
     }
-    render_document(
-        path,
-        &lines,
-        Some(&BrandPage {
-            style,
-            header,
-            reference: i.number.clone(),
-        }),
-    )
+    header
+}
+
+pub fn customer_statement(
+    data: &Data,
+    statement: &Statement,
+    reminder: bool,
+    path: &Path,
+) -> Result<(), String> {
+    statement_document(data, statement, reminder, Some(path)).map(|_| ())
+}
+
+fn statement_document(
+    data: &Data,
+    statement: &Statement,
+    reminder: bool,
+    path: Option<&Path>,
+) -> Result<DocumentScene, String> {
+    let style = &data.ops.document_style;
+    style.validate()?;
+    let title = if reminder { "PAYMENT REMINDER" } else { "CUSTOMER STATEMENT" };
+    let customer = data.customers.iter().find(|c| c.id == statement.customer);
+    let mut lines = vec![title.into(), format!("Account: {}", data.customer(statement.customer))];
+    if let Some(customer) = customer {
+        if !customer.address.trim().is_empty() {
+            lines.push(customer.address.clone());
+        }
+        if let Some(vehicle) = statement.vehicle.and_then(|v| customer.vehicles.get(v)) {
+            lines.push(format!("Vehicle: {}", vehicle.name));
+            lines.push("Matching invoices show their full balance.".into());
+        }
+    }
+    lines.push(format!("Period: {} to {}  |  CAD", statement.from, statement.to));
+    lines.push(format!("Opening balance: {}", money(statement.opening)));
+    if reminder {
+        lines.push("Please review the balance below and contact us to arrange payment.".into());
+    }
+    render_document(path, &lines, Some(&BrandPage {
+        style, header: business_header(&data.settings, style),
+        reference: format!("Statement-{}", statement.customer), statement: Some(statement),
+    }))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StatementRow {
+    Header,
+    Summary,
+    Activity,
+}
+
+enum BodyRow {
+    Text(String),
+    Statement(StatementRow, [String; 5]),
+}
+
+fn statement_pages(intro: Vec<String>, statement: &Statement, capacity: usize) -> Vec<Vec<BodyRow>> {
+    use BodyRow::Text;
+    use StatementRow::{Activity, Header, Summary};
+
+    let closing = [
+        statement::ACTIVITY_NOTES[0].into(),
+        statement::ACTIVITY_NOTES[1].into(),
+        format!("Closing balance (CAD): {}", money(statement.closing)),
+    ];
+    let wrap_cells = |kind, mut cells: [String; 5]| {
+        let mut label = cells[1].split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut rows = vec![];
+        // The narrow item/activity column is shared by labels and indented activity.
+        while let Some((end, _)) = label.char_indices().nth(22) {
+            let split = label[..end].rfind(' ').unwrap_or(end);
+            cells[1] = label[..split].into();
+            rows.push(BodyRow::Statement(kind, cells));
+            cells = Default::default();
+            label = label[split..].trim_start().to_string();
+        }
+        cells[1] = label;
+        rows.push(BodyRow::Statement(kind, cells));
+        rows
+    };
+    let header = || BodyRow::Statement(Header, statement::HEADERS.map(String::from));
+    let mut pages = vec![];
+    let mut page: Vec<_> = intro.into_iter().map(Text).collect();
+    while page.len() >= capacity {
+        let rest = page.split_off(capacity);
+        pages.push(std::mem::replace(&mut page, rest));
+    }
+    if statement.items.is_empty() {
+        page.push(Text("No activity or outstanding items for this period.".into()));
+    } else {
+        for (index, item) in statement.items.iter().enumerate() {
+            let mut group = wrap_cells(Summary, item.summary_cells());
+            for activity in &item.applications {
+                group.extend(wrap_cells(Activity, activity.cells()));
+            }
+            let needs_header = index == 0;
+            let fit = capacity - 1; // One row is reserved for the column headers.
+            let keep = if group.len() > fit {
+                2
+            } else if index + 1 == statement.items.len() && group.len() + closing.len() <= fit {
+                group.len() + closing.len()
+            } else {
+                group.len()
+            };
+            if page.len() + usize::from(needs_header) + keep > capacity {
+                pages.push(std::mem::take(&mut page));
+            }
+            if needs_header || page.is_empty() {
+                page.push(header());
+            }
+            for row in group {
+                if page.len() >= capacity {
+                    let reference: String = item.reference.split_whitespace().collect::<Vec<_>>()
+                        .join(" ").chars().take(56).collect();
+                    pages.push(std::mem::replace(&mut page, vec![
+                        header(), Text(format!("Continued: {} {reference}", item.kind)),
+                    ]));
+                }
+                page.push(row);
+            }
+        }
+    }
+    if page.len() + closing.len() > capacity {
+        pages.push(std::mem::take(&mut page));
+    }
+    page.extend(closing.into_iter().map(Text));
+    pages.push(page);
+    pages
 }
 
 fn invoice_lines(d: &Data, i: &Invoice, style: &crate::branding::DocumentStyle) -> Vec<String> {
@@ -170,8 +302,7 @@ fn invoice_lines(d: &Data, i: &Invoice, style: &crate::branding::DocumentStyle) 
         format!("{:<46} {:>5} {:>14}", "DESCRIPTION", "QTY", "AMOUNT")
     });
     for l in &i.lines {
-        for (k, part) in l
-            .description
+        for (k, part) in d.line_description(i, l)
             .chars()
             .collect::<Vec<_>>()
             .chunks(width)
@@ -257,6 +388,7 @@ struct BrandPage<'a> {
     style: &'a crate::branding::DocumentStyle,
     header: Vec<String>,
     reference: String,
+    statement: Option<&'a Statement>,
 }
 pub fn write_pages(path: &Path, lines: &[String]) -> Result<(), String> {
     write_document(path, lines, None)
@@ -310,8 +442,10 @@ fn render_document(
     let compact = layout == "Compact";
     let modern = layout == "Modern";
     let classic = layout == "Classic";
+    let statement = brand.and_then(|b| b.statement);
     let body_size =
         brand.map(|b| b.style.text_size as f32).unwrap_or(10.) * if compact { 0.93 } else { 1. };
+    let body_size = if statement.is_some() { body_size.min(10.) } else { body_size };
     let spacing = brand.map(|b| b.style.spacing as f32 / 100.).unwrap_or(1.);
     let leading = ((if compact {
         11.5
@@ -341,49 +475,6 @@ fn render_document(
             return Err("Company header is too long. Shorten the business address or tagline before printing.".into());
         }
     }
-    let extra = brand
-        .map(|b| format!("{} {} Page 0123456789 of /", b.reference, b.style.footer))
-        .unwrap_or_default();
-    let mut chars = BTreeMap::new();
-    for ch in lines
-        .iter()
-        .chain(header.iter())
-        .flat_map(|l| l.chars())
-        .chain(extra.chars())
-    {
-        if !chars.contains_key(&ch) {
-            if face.glyph_index(ch).is_none() {
-                return Err(format!("Cannot preserve character {ch:?} in this PDF. Please use a supported character."));
-            }
-            let code = (chars.len() + 1) as u16;
-            chars.insert(ch, code);
-        }
-    }
-    let mut widths = vec![0; chars.len()];
-    let mut glyphs = vec![0u8; (chars.len() + 1) * 2];
-    let mut mappings = vec![];
-    for (&ch, &code) in &chars {
-        let glyph = face.glyph_index(ch).unwrap();
-        widths[code as usize - 1] =
-            face.glyph_hor_advance(glyph).unwrap_or(600) as u32 * 1000 / face.units_per_em() as u32;
-        glyphs[code as usize * 2..code as usize * 2 + 2].copy_from_slice(&glyph.0.to_be_bytes());
-        let mut utf16 = [0u16; 2];
-        let unicode = ch
-            .encode_utf16(&mut utf16)
-            .iter()
-            .map(|n| format!("{n:04X}"))
-            .collect::<String>();
-        mappings.push(format!("<{code:04X}> <{unicode}>"));
-    }
-    let mut cmap = String::from("/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def /CMapName /ShopLedgerUnicode def /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n");
-    for chunk in mappings.chunks(100) {
-        cmap.push_str(&format!(
-            "{} beginbfchar\n{}\nendbfchar\n",
-            chunk.len(),
-            chunk.join("\n")
-        ));
-    }
-    cmap.push_str("endcmap CMapName currentdict /CMap defineresource pop end end");
     let mut expanded = vec![];
     for (index, s) in lines.iter().enumerate() {
         if s.is_empty() {
@@ -417,16 +508,17 @@ fn render_document(
     } else {
         48
     };
-    let item_start = expanded.iter().position(|s| s.starts_with("DESCRIPTION"));
+    let is_table_header = |s: &str| s.starts_with("DESCRIPTION");
+    let item_start = expanded.iter().position(|s| is_table_header(s));
     let total_start = expanded
         .iter()
         .position(|s| s.starts_with("Discount:") || s.starts_with("Subtotal:"));
     let total_end = expanded
         .iter()
         .position(|s| s.starts_with("Balance due:") || s.starts_with("Estimate only"));
-    let mut pages: Vec<Vec<String>> = vec![];
+    let mut pages = vec![];
     let mut at = 0;
-    while at < expanded.len() {
+    while statement.is_none() && at < expanded.len() {
         let continuing_items = brand.is_some()
             && item_start.map(|n| at > n).unwrap_or(false)
             && total_start.map(|n| at < n).unwrap_or(false);
@@ -438,7 +530,7 @@ fn render_document(
                 }
             }
             if end > at + 1
-                && (expanded[end - 1].starts_with("DESCRIPTION")
+                && (is_table_header(&expanded[end - 1])
                     || ["NOTES", "PAYMENT INFORMATION", "ESTIMATE INFORMATION"]
                         .contains(&expanded[end - 1].as_str()))
             {
@@ -474,9 +566,54 @@ fn render_document(
             page.push(expanded[item_start.unwrap()].clone());
         }
         page.extend_from_slice(&expanded[at..end]);
-        pages.push(page);
+        pages.push(page.into_iter().map(BodyRow::Text).collect());
         at = end;
     }
+    if let Some(statement) = statement {
+        pages = statement_pages(expanded, statement, capacity);
+    }
+    let extra = brand
+        .map(|b| format!("{} {} Page 0123456789 of /", b.reference, b.style.footer))
+        .unwrap_or_default();
+    let body_text = pages.iter().flatten().flat_map(|row| match row {
+        BodyRow::Text(text) => std::slice::from_ref(text),
+        BodyRow::Statement(_, cells) => cells.as_slice(),
+    });
+    let mut chars = BTreeMap::new();
+    for ch in body_text.chain(&header).flat_map(|line| line.chars()).chain(extra.chars()) {
+        if !chars.contains_key(&ch) {
+            if face.glyph_index(ch).is_none() {
+                return Err(format!("Cannot preserve character {ch:?} in this PDF. Please use a supported character."));
+            }
+            let code = (chars.len() + 1) as u16;
+            chars.insert(ch, code);
+        }
+    }
+    let mut widths = vec![0; chars.len()];
+    let mut glyphs = vec![0u8; (chars.len() + 1) * 2];
+    let mut mappings = vec![];
+    for (&ch, &code) in &chars {
+        let glyph = face.glyph_index(ch).unwrap();
+        widths[code as usize - 1] =
+            face.glyph_hor_advance(glyph).unwrap_or(600) as u32 * 1000 / face.units_per_em() as u32;
+        glyphs[code as usize * 2..code as usize * 2 + 2].copy_from_slice(&glyph.0.to_be_bytes());
+        let mut utf16 = [0u16; 2];
+        let unicode = ch
+            .encode_utf16(&mut utf16)
+            .iter()
+            .map(|n| format!("{n:04X}"))
+            .collect::<String>();
+        mappings.push(format!("<{code:04X}> <{unicode}>"));
+    }
+    let mut cmap = String::from("/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def /CMapName /ShopLedgerUnicode def /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n");
+    for chunk in mappings.chunks(100) {
+        cmap.push_str(&format!(
+            "{} beginbfchar\n{}\nendbfchar\n",
+            chunk.len(),
+            chunk.join("\n")
+        ));
+    }
+    cmap.push_str("endcmap CMapName currentdict /CMap defineresource pop end end");
     let count = pages.len();
     let logo = brand
         .filter(|b| !b.style.logo.is_empty())
@@ -690,14 +827,48 @@ fn render_document(
             }
         }
         let mut y = body_top;
-        for (k, line) in rows.iter().enumerate() {
+        for (k, row) in rows.iter().enumerate() {
+            let line = match row {
+                BodyRow::Text(line) => line,
+                BodyRow::Statement(kind, cells) => {
+                    let color = match kind {
+                        StatementRow::Header | StatementRow::Summary => {
+                            let is_header = *kind == StatementRow::Header;
+                            ops.push(Draw::Rect {
+                                x: 42., y: y - 4., w: 528., h: leading,
+                                color: if is_header { accent } else { accent.map(|c| 0.9 + c * 0.1) },
+                            });
+                            if is_header { on_accent } else { [0.12, 0.16, 0.15] }
+                        }
+                        StatementRow::Activity => [0.28, 0.32, 0.31],
+                    };
+                    let indent = if *kind == StatementRow::Activity { 8. } else { 0. };
+                    for (col, text) in cells.iter().enumerate().filter(|(_, text)| !text.is_empty()) {
+                        let mut size = body_size;
+                        let x = match col {
+                            0 => 48. + indent,
+                            1 => 120. + indent,
+                            _ => {
+                                let (right, width) = [(356., 88.), (470., 111.), (564., 91.)][col - 2];
+                                let chars = text.chars().count() as f32;
+                                size = size.min(width / (chars * 0.602));
+                                right - chars * size * 0.602
+                            }
+                        };
+                        ops.push(Draw::Text { text: text.clone(), x, y, size, color });
+                    }
+                    y -= leading;
+                    continue;
+                }
+            };
             let title = brand.is_some() && n == 0 && k == 0;
-            let table = line.starts_with("DESCRIPTION");
+            let table = is_table_header(line);
             let section =
                 ["NOTES", "PAYMENT INFORMATION", "ESTIMATE INFORMATION"].contains(&line.as_str());
             let total = line.starts_with("TOTAL (CAD)")
                 || line.starts_with("ESTIMATED TOTAL (CAD)")
-                || line.starts_with("Balance due:");
+                || line.starts_with("Balance due:")
+                || (statement.is_some() && line.starts_with("Closing balance (CAD):"));
             let summary = total
                 || line.starts_with("Subtotal:")
                 || line.starts_with("Discount:")
@@ -909,6 +1080,8 @@ mod branding_tests {
                 taxable: true,
                 hours: 100,
                 employee: "Never print internal staff".into(),
+                vehicle: None,
+                 service_package: None,
             }],
             discount: 0,
             rate: 1300,
@@ -995,6 +1168,95 @@ mod branding_tests {
             assert!(lines.iter().any(|s| s == text));
         }
     }
+    #[test]
+    fn statement_aligns_dated_activity_with_summary_amounts_on_every_page() {
+        use crate::statement::{Application, Item};
+        let mut data = Data::demo();
+        data.ops.document_style.text_size = 11;
+        let statement = Statement {
+            customer: data.customers[0].id, vehicle: None, from: "2026-02-01".into(), to: "2026-02-28".into(),
+            opening: 0, closing: 60 * 6500,
+            items: (0..60).map(|i| Item { reference: format!("INV-{i:04}"), date: "2026-02-02".into(),
+                kind: "Invoice", charge: 10_000, applications: vec![
+                    Application { date: "2026-02-06".into(), description: "Payment (Cheque)".into(), amount: 4000 },
+                    Application { date: "2026-02-08".into(), description: "Credit released CR-42".into(), amount: -500 },
+                ] }).collect(),
+        };
+        for layout in ["Modern", "Classic", "Compact"] {
+            data.ops.document_style.layout = layout.into();
+            let scene = statement_document(&data, &statement, false, None).unwrap();
+            assert!(scene.pages.len() > 1);
+            let mut seen = [0; 5];
+            for page in scene.pages {
+                let position = |label: &str| page.iter().find_map(|op| match op {
+                    Draw::Text { text, x, y, size, .. } if text == label =>
+                        Some((*x, *y, x + text.chars().count() as f32 * size * 0.602)),
+                    _ => None,
+                });
+                let Some((_, header_y, payments_right)) = position("Payments / credits") else {
+                    assert!(position("Payment (Cheque)").is_none());
+                    continue;
+                };
+                let charge_right = position("Original amount").unwrap().2;
+                let balance_right = position("Balance due").unwrap().2;
+                let payment = position("Payment (Cheque)").unwrap();
+                assert!(payment.0 > position("Item / activity").unwrap().0);
+                for op in &page {
+                    if let Draw::Text { text, x, y, size, .. } = op {
+                        let (index, right) = match text.as_str() {
+                            "$100.00" => (0, charge_right),
+                            "$35.00" => (1, payments_right),
+                            "$65.00" => (2, balance_right),
+                            "$40.00" => (3, payments_right),
+                            "-$5.00" => (4, payments_right),
+                            _ => continue,
+                        };
+                        assert!((x + text.chars().count() as f32 * size * 0.602 - right).abs() < 0.01);
+                        seen[index] += 1;
+                        if index >= 3 {
+                            let date = if index == 3 { "2026-02-06" } else { "2026-02-08" };
+                            assert!(page.iter().any(|row| matches!(row, Draw::Text { text, y: date_y, .. }
+                                if text == date && date_y == y && *y < header_y)));
+                        }
+                    }
+                }
+            }
+            assert_eq!(seen, [60; 5]);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("statement.pdf");
+        customer_statement(&data, &statement, true, &path).unwrap();
+        assert!(std::fs::read(path).unwrap().starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn long_statement_item_carries_its_reference_across_pages() {
+        use crate::statement::{Application, Item};
+        let data = Data::demo();
+        let statement = Statement {
+            customer: data.customers[0].id, vehicle: None,
+            from: "2026-02-01".into(), to: "2026-02-28".into(), opening: 0, closing: 2000,
+            items: vec![Item { reference: "INV-A".into(), date: "2026-02-02".into(),
+                kind: "Invoice", charge: 10_000,
+                applications: (0..80).map(|_| Application { date: "2026-02-06".into(),
+                    description: "Payment (Cheque) / long customer-supplied reference".into(), amount: 100,
+                }).collect(),
+            }],
+        };
+        let scene = statement_document(&data, &statement, false, None).unwrap();
+        let mut payments = 0;
+        for (index, page) in scene.pages.iter().enumerate() {
+            let has = |needle: &str| page.iter().any(|op| matches!(op, Draw::Text { text, .. } if text == needle));
+            if has("Payments / credits") && index > 0 {
+                assert!(has("Continued: Invoice INV-A"));
+                assert!(!has("$100.00"));
+            }
+            payments += page.iter().filter(|op| matches!(op, Draw::Text { text, .. } if text == "$1.00")).count();
+        }
+        assert!(scene.pages.len() > 2);
+        assert_eq!(payments, 80);
+    }
+
     #[test]
     fn branded_pdf_fixtures_cover_layouts_logos_discounts_and_page_breaks() {
         let folder =

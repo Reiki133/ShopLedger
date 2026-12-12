@@ -1,17 +1,34 @@
 use super::*;
 use crate::estimates::{plus_days, text_matches};
+
+pub(super) const MONTH_REVENUE: &str = "Revenue this month";
+
+fn revenue_invoice(data: &Data, invoice: &Invoice, period: &Period) -> bool {
+    invoice.status == "Posted" && !data.is_estimate(invoice)
+        && period.from <= invoice.date && invoice.date <= period.to
+}
+
+fn revenue_summary(data: &Data, period: &Period) -> (i64, i64, i64) {
+    let invoices = data.invoices.iter().filter(|i| revenue_invoice(data, i, period))
+        .map(Invoice::subtotal).sum::<i64>();
+    let revenue = Matrix::new(data, std::slice::from_ref(period), false).totals[0].revenue();
+    (invoices, revenue - invoices, revenue)
+}
+
 #[derive(Clone, Default)]
 pub(super) struct WorkflowState {
     pub customer_query: String,
     pub vehicle_query: String,
     pub customer_cursor: usize,
     pub vehicle_cursor: usize,
+    vehicle_picker_open: bool,
     pub adding_vehicle: bool,
     pub vehicle: Vehicle,
     pub valid_until: String,
     pub expiry_custom: bool,
     pub due_custom: bool,
     pub list_mode: usize,
+    revenue_period: Option<Period>,
     pub document_customer: Option<u64>,
     pub customer_filter: String,
     pub renew_until: String,
@@ -26,11 +43,26 @@ pub(super) struct WorkflowState {
     pub customer_filter_mode: usize,
 }
 impl ShopApp {
+    pub(super) fn overview_documents(&mut self, filter: &str, customer: Option<u64>) {
+        self.navigate_page(1);
+        self.flow.list_mode = usize::from(matches!(filter, "Open estimates" | "Accepted"));
+        self.flow.document_customer = customer;
+        self.flow.customer_filter.clear();
+        self.search.clear();
+        self.page_queries[1].clear();
+        self.filter = filter.into();
+        self.flow.revenue_period = (filter == MONTH_REVENUE).then(|| {
+            let to = today();
+            Period::new(MONTH_REVENUE, &format!("{}-01", &to[..7]), &to)
+        });
+    }
+
     pub(super) fn reset_invoice_flow(&mut self) {
         self.flow.customer_query.clear();
         self.flow.vehicle_query.clear();
         self.flow.customer_cursor = 0;
         self.flow.vehicle_cursor = 0;
+        self.flow.vehicle_picker_open = false;
         self.flow.adding_vehicle = false;
         self.flow.vehicle = Vehicle::default();
         self.flow.valid_until = plus_days(&self.invoice_date, self.d.ops.estimate_valid_days);
@@ -48,10 +80,16 @@ impl ShopApp {
         let Some(c) = self.d.customers.iter().find(|c| c.id == id).cloned() else {
             return;
         };
+        if self.invoice_customer != id {
+            for line in &mut self.lines {
+                line.vehicle = None;
+            }
+        }
         self.invoice_customer = id;
         self.flow.customer_query = c.name;
         self.flow.vehicle_query.clear();
         self.flow.vehicle_cursor = 0;
+        self.flow.vehicle_picker_open = false;
         self.flow.adding_vehicle = c.vehicles.is_empty();
         self.invoice_vehicle = usize::MAX;
         self.mileage.clear();
@@ -63,29 +101,25 @@ impl ShopApp {
         }
     }
     fn select_invoice_vehicle(&mut self, index: usize) {
-        if let Some(v) = self
+        if self
             .d
             .customers
             .iter()
             .find(|c| c.id == self.invoice_customer)
             .and_then(|c| c.vehicles.get(index))
+            .is_some()
         {
             self.invoice_vehicle = index;
-            self.flow.vehicle_query = v.name.clone();
+            self.flow.vehicle_query.clear();
+            self.flow.vehicle_picker_open = false;
             self.flow.adding_vehicle = false;
             self.mileage.clear();
         }
     }
     pub(super) fn sync_invoice_flow(&mut self) {
         self.flow.customer_query = self.d.customer(self.invoice_customer);
-        self.flow.vehicle_query = self
-            .d
-            .customers
-            .iter()
-            .find(|c| c.id == self.invoice_customer)
-            .and_then(|c| c.vehicles.get(self.invoice_vehicle))
-            .map(|v| v.name.clone())
-            .unwrap_or_default();
+        self.flow.vehicle_query.clear();
+        self.flow.vehicle_picker_open = false;
         self.flow.adding_vehicle = false;
         self.flow.expiry_custom = true;
         self.flow.due_custom = true;
@@ -104,6 +138,15 @@ impl ShopApp {
         self.select_invoice_customer(customer);
         self.estimate = estimate;
         self.flow.valid_until = plus_days(&self.invoice_date, self.d.ops.estimate_valid_days);
+    }
+    pub(super) fn start_customer_vehicle_document(
+        &mut self,
+        customer: u64,
+        vehicle_index: usize,
+        estimate: bool,
+    ) {
+        self.start_customer_document(customer, estimate);
+        self.select_invoice_vehicle(vehicle_index);
     }
     pub(super) fn show_customer_documents(&mut self, customer: u64, estimates: bool) {
         self.flow.document_customer = Some(customer);
@@ -150,6 +193,7 @@ impl ShopApp {
                     self.invoice_vehicle = usize::MAX;
                     self.flow.customer_cursor = 0;
                     self.flow.vehicle_query.clear();
+                    self.flow.vehicle_picker_open = false;
                     self.flow.adding_vehicle = false;
                     self.mileage.clear();
                 }
@@ -244,6 +288,7 @@ impl ShopApp {
                     if self.invoice_customer != 0 {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("+ Add vehicle").clicked() {
+                                self.flow.vehicle_picker_open = false;
                                 self.flow.adding_vehicle = true;
                                 self.flow.vehicle = Vehicle::default();
                                 if self.invoice_vehicle == usize::MAX {
@@ -266,16 +311,11 @@ impl ShopApp {
                         .hint_text("Search year, make, model, plate or VIN…")
                         .desired_width(f32::INFINITY),
                 );
-                select_existing_query(
-                    ui,
-                    &response,
-                    &self.flow.vehicle_query,
-                    self.invoice_vehicle != usize::MAX,
-                );
                 if response.changed() {
-                    self.invoice_vehicle = usize::MAX;
                     self.flow.vehicle_cursor = 0;
-                    self.mileage.clear();
+                }
+                if response.has_focus() && !self.flow.adding_vehicle {
+                    self.flow.vehicle_picker_open = true;
                 }
                 let vehicles = self
                     .d
@@ -295,7 +335,7 @@ impl ShopApp {
                     })
                     .collect::<Vec<_>>();
                 if !self.flow.adding_vehicle
-                    && (response.has_focus() || self.invoice_vehicle == usize::MAX)
+                    && (self.flow.vehicle_picker_open || self.invoice_vehicle == usize::MAX)
                 {
                     let mut selected = None;
                     if response.has_focus() || response.lost_focus() {
@@ -312,7 +352,7 @@ impl ShopApp {
                                 .map(|(index, _)| *index);
                         }
                     }
-                    ScrollArea::vertical()
+                    let results = ScrollArea::vertical()
                         .id_salt("vehicle_matches")
                         .max_height(120.)
                         .show(ui, |ui| {
@@ -345,12 +385,27 @@ impl ShopApp {
                     if let Some(index) = selected {
                         self.select_invoice_vehicle(index);
                         ui.memory_mut(|m| m.request_focus(Id::new("invoice_mileage")));
+                    } else if self.invoice_vehicle != usize::MAX {
+                        let picker_rect = response.rect.union(results.inner_rect).expand(8.);
+                        let clicked_outside = ui.input(|i| {
+                            i.pointer.any_pressed() && i.pointer.interact_pos()
+                                .is_some_and(|pos| !picker_rect.contains(pos))
+                        });
+                        if clicked_outside || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                            self.flow.vehicle_picker_open = false;
+                            response.surrender_focus();
+                        }
                     }
                 }
                 if self.flow.adding_vehicle {
                     self.inline_vehicle_form(ui);
                 } else if let Some(v) = vehicles.get(self.invoice_vehicle) {
-                    ui.label(RichText::new(&v.name).strong().color(accent()));
+                    if customer_link(ui, &v.name, 15.).on_hover_text("Choose a different default vehicle").clicked() {
+                        self.flow.vehicle_query.clear();
+                        self.flow.vehicle_cursor = 0;
+                        self.flow.vehicle_picker_open = true;
+                        response.request_focus();
+                    }
                     muted(
                         ui,
                         &format!(
@@ -629,6 +684,8 @@ impl ShopApp {
         }
         let status = self.d.status(i);
         match self.filter.as_str() {
+            MONTH_REVENUE => self.flow.revenue_period.as_ref()
+                .is_some_and(|period| revenue_invoice(&self.d, i, period)),
             "Unpaid" => self.d.balance(i) > 0,
             "Overdue" => status == "Overdue",
             "Paid" => i.status == "Posted" && self.d.balance(i) == 0,
@@ -674,14 +731,6 @@ impl ShopApp {
                         _ => "All documents",
                     }
                     .into();
-                }
-            }
-            if ui.button("+ New estimate").clicked() {
-                let customer = self.flow.document_customer;
-                self.new_invoice();
-                self.estimate = true;
-                if let Some(id) = customer {
-                    self.select_invoice_customer(id);
                 }
             }
         });
@@ -781,6 +830,25 @@ impl ShopApp {
                     }
                 }
             });
+            if self.filter == MONTH_REVENUE {
+                if let Some(period) = self.flow.revenue_period.clone() {
+                    let (invoices, adjustments, revenue) = revenue_summary(&self.d, &period);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(format!("Posted invoices · {} to {}", period.from, period.to));
+                        if ui.small_button("Clear period ×").clicked() {
+                            self.filter = "All invoices".into();
+                        }
+                    });
+                    ui.label(format!(
+                        "All customers before HST · Invoices {} · Net adjustments {} · Revenue {}",
+                        money(invoices), money(adjustments), money(revenue)
+                    ));
+                    muted(ui, "Adjustments include credits and other journal revenue. Search only narrows the invoices below.");
+                    if ui.link("Review revenue entries in Profit & Loss →").clicked() {
+                        self.open_pnl_period(period.from, period.to, 0);
+                    }
+                }
+            }
             ui.add_space(8.);
             ui.horizontal(|ui| {
                 ui.label("Sort");
@@ -832,13 +900,13 @@ impl ShopApp {
             .filter(|i| i.customer == id && self.d.is_estimate(i))
             .count();
         ui.horizontal_wrapped(|ui| {
-            if ui.button("+ Invoice").clicked() {
+            if ui.small_button("New invoice").clicked() {
                 self.start_customer_document(id, false)
             }
-            if ui.button("+ Estimate").clicked() {
+            if ui.small_button("New estimate").clicked() {
                 self.start_customer_document(id, true)
             }
-            if ui.button(format!("Estimates ({count})")).clicked() {
+            if count > 0 && ui.link(format!("Estimates ({count})")).clicked() {
                 self.show_customer_documents(id, true)
             }
         });
@@ -865,25 +933,13 @@ impl ShopApp {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().interact_size.y = 20.;
             if ui.link(format!("{open} open estimates")).clicked() {
-                self.page = 1;
-                self.flow.list_mode = 1;
-                self.filter = "Open estimates".into();
-                self.flow.document_customer = None;
-                self.flow.customer_filter.clear();
-                self.search.clear();
-                self.page_queries[1].clear();
+                self.overview_documents("Open estimates", None);
             }
             if ui
                 .link(format!("{accepted} accepted · ready to invoice →"))
                 .clicked()
             {
-                self.page = 1;
-                self.flow.list_mode = 1;
-                self.filter = "Accepted".into();
-                self.flow.document_customer = None;
-                self.flow.customer_filter.clear();
-                self.search.clear();
-                self.page_queries[1].clear();
+                self.overview_documents("Accepted", None);
             }
         });
         ui.add_space(10.);
@@ -901,7 +957,9 @@ mod tests {
                 ..Default::default()
             },
             |ctx| {
-                if view == 2 {
+                if view == 3 {
+                    CentralPanel::default().show(ctx, |ui| app.dashboard(ui));
+                } else if view == 2 {
                     CentralPanel::default().show(ctx, |ui| app.estimate_workflow_page(ui));
                 } else {
                     CentralPanel::default().show(ctx, |ui| {
@@ -962,6 +1020,82 @@ mod tests {
         );
     }
     #[test]
+    fn overview_cards_open_clean_invoice_filters_and_month_to_date_reports() {
+        for (label, filter) in [
+            ("OUTSTANDING", "Unpaid"),
+            ("overdue · time for a friendly reminder", "Overdue"),
+            ("REVENUE THIS MONTH", MONTH_REVENUE),
+            ("COSTS THIS MONTH", ""),
+            ("GROSS MARGIN", ""),
+            ("OPERATING MARGIN", ""),
+            ("NET MARGIN", ""),
+        ] {
+            let ctx = Context::default();
+            let mut app = ShopApp::from_context(&ctx, None);
+            app.flow.list_mode = 1;
+            app.flow.customer_filter = "stale".into();
+            app.flow.document_customer = Some(u64::MAX);
+            app.page_queries[1] = "stale".into();
+            app.report = 2;
+            let output = frame(&mut app, &ctx, vec![], 3);
+            click(&mut app, &ctx, button(&output, label), 3);
+            if filter.is_empty() {
+                assert_eq!((app.page, app.report), (6, 0), "{label}");
+                assert_eq!(app.from, format!("{}-01", &today()[..7]));
+                assert_eq!(app.to, today());
+            } else {
+                assert_eq!(app.page, 1, "{label}");
+                assert_eq!(app.filter, filter);
+                assert_eq!(app.flow.list_mode, 0);
+                assert_eq!(app.flow.document_customer, None);
+                assert!(app.flow.customer_filter.is_empty());
+                assert!(app.search.is_empty() && app.page_queries[1].is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn overview_revenue_reconciles_posted_subtotals_with_journal_adjustments() {
+        let mut app = ShopApp::from_context(&Context::default(), None);
+        app.overview_documents(MONTH_REVENUE, None);
+        let period = app.flow.revenue_period.clone().unwrap();
+        let mut invoice = app.d.invoices[0].clone();
+        invoice.id = 9999;
+        invoice.status = "Posted".into();
+        invoice.date = period.from.clone();
+        invoice.lines.truncate(1);
+        invoice.lines[0].price = 10500;
+        invoice.lines[0].qty = 1;
+        invoice.discount = 500;
+        invoice.tax_override = Some(1300);
+        assert!(app.matches_invoice(&invoice));
+        app.d.invoices = vec![invoice.clone()];
+        for date in [plus_days(&period.to, 1), "1999-12-31".into()] {
+            invoice.date = date;
+            assert!(!app.matches_invoice(&invoice));
+            app.d.invoices.push(invoice.clone());
+        }
+        invoice.date = period.to.clone();
+        assert!(app.matches_invoice(&invoice));
+        for status in ["Draft", "Estimate", "History", "Void"] {
+            invoice.status = status.into();
+            assert!(!app.matches_invoice(&invoice));
+            app.d.invoices.push(invoice.clone());
+        }
+        app.d.journal.clear();
+        for amount in [-10000, 1600] {
+            app.d.journal.push(Entry {
+                journal: "Sales".into(),
+                date: period.to.clone(),
+                reference: String::new(),
+                memo: String::new(),
+                splits: vec![("Service revenue".into(), amount), ("Accounts receivable".into(), -amount)],
+            });
+        }
+        assert_eq!(revenue_summary(&app.d, &period), (10000, -1600, 8400));
+    }
+
+    #[test]
     fn typing_a_customer_and_enter_selects_the_customer_and_only_vehicle() {
         let ctx = Context::default();
         let mut app = ShopApp::from_context(&ctx, None);
@@ -973,7 +1107,8 @@ mod tests {
         frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)], 0);
         assert_eq!(app.d.customer(app.invoice_customer), "Sarah Chen");
         assert_eq!(app.invoice_vehicle, 0);
-        assert!(app.flow.vehicle_query.contains("RAV4"));
+        assert!(app.d.customers.iter().find(|c| c.id == app.invoice_customer).unwrap().vehicles[0].name.contains("RAV4"));
+        assert!(app.flow.vehicle_query.is_empty());
     }
     #[test]
     fn vehicle_search_matches_a_plate_without_spaces() {
@@ -996,10 +1131,54 @@ mod tests {
             vec![key(Key::A, Modifiers::CTRL), Event::Text("CVLR142".into())],
             0,
         );
-        assert_eq!(app.invoice_vehicle, usize::MAX);
+        assert_eq!(app.invoice_vehicle, 0);
+        assert_eq!(app.flow.vehicle_query, "CVLR142");
         frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)], 0);
         assert_eq!(app.invoice_vehicle, 0);
-        assert!(app.flow.vehicle_query.contains("Mazda"));
+        assert!(app.flow.vehicle_query.is_empty());
+    }
+
+    #[test]
+    fn clicking_selected_vehicle_reopens_unfiltered_picker() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        app.new_invoice();
+        let c = app.d.customers.iter_mut().find(|c| c.name == "Sarah Chen").unwrap();
+        c.vehicles.push(Vehicle { name: "Second Test Vehicle".into(), ..Default::default() });
+        let id = c.id;
+        let name = c.vehicles[0].name.clone();
+        app.select_invoice_customer(id);
+        app.select_invoice_vehicle(0);
+        let output = frame(&mut app, &ctx, vec![], 0);
+        click(&mut app, &ctx, button(&output, &name), 0);
+        frame(&mut app, &ctx, vec![], 0);
+        assert!(ctx.memory(|m| m.has_focus(Id::new("invoice_vehicle_search"))));
+        assert!(app.flow.vehicle_query.is_empty());
+        assert_eq!(app.invoice_vehicle, 0);
+        frame(&mut app, &ctx, vec![Event::Text("Second Test".into())], 0);
+        frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)], 0);
+        assert_eq!(app.invoice_vehicle, 1);
+    }
+
+    #[test]
+    fn clicking_vehicle_result_changes_the_selected_default() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        app.new_invoice();
+        let c = app.d.customers.iter_mut().find(|c| c.name == "Sarah Chen").unwrap();
+        c.vehicles.push(Vehicle { name: "Second Test Vehicle".into(), ..Default::default() });
+        let id = c.id;
+        let name = c.vehicles[0].name.clone();
+        app.select_invoice_customer(id);
+        app.select_invoice_vehicle(0);
+        let output = frame(&mut app, &ctx, vec![], 0);
+        click(&mut app, &ctx, button(&output, &name), 0);
+        let output = frame(&mut app, &ctx, vec![], 0);
+        let result = button(&output, "Second Test Vehicle · plate not entered · not entered km · VIN not entered");
+        click(&mut app, &ctx, result, 0);
+        assert_eq!(app.invoice_vehicle, 1);
+        let output = frame(&mut app, &ctx, vec![], 0);
+        button(&output, "Second Test Vehicle");
     }
     #[test]
     fn save_and_use_vehicle_button_preserves_the_in_progress_invoice() {

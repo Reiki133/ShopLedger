@@ -1518,7 +1518,7 @@ async fn record_bill(
             hst: 0,
             claimable: 0,
             paid: false,
-            voided: false,
+            voided: false, customer: None, vehicle: None, invoice: None,
         };
         let lines = bill
             .lines
@@ -1663,6 +1663,8 @@ async fn record_invoice(
                     taxable: line.taxable,
                     hours: 0,
                     employee: String::new(),
+                    vehicle: None,
+                    service_package: None,
                 })
                 .collect(),
             discount: 0,
@@ -1742,6 +1744,8 @@ async fn edit_draft_line(
                 taxable: input.taxable,
                 hours: 0,
                 employee: String::new(),
+                vehicle: None,
+                service_package: None,
             });
             return data.save_estimate(draft).map_err(|_| bad);
         }

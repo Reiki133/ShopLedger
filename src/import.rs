@@ -510,6 +510,8 @@ fn import_rows_unchecked(
                             taxable: hst > 0,
                             hours: 0,
                             employee: String::new(),
+                            vehicle: None,
+                            service_package: None,
                         }],
                         discount: 0,
                         rate: 1300,
@@ -574,7 +576,7 @@ fn import_rows_unchecked(
                         claimable: 0,
                         paid: false,
                         memo: "Imported opening payable".into(),
-                        voided: false,
+                        voided: false, customer: None, vehicle: None, invoice: None,
                     });
                     outcome.added += 1;
                 }

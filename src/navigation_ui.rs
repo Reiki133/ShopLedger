@@ -42,7 +42,7 @@ fn page_name(page: usize) -> &'static str {
         "Invoices & estimates",
         "Customers & vehicles",
         "Items & packages",
-        "Purchases & expenses",
+        "Suppliers & bills",
         "Banking",
         "Reports & HST",
         "Journals & ledger",
@@ -51,6 +51,7 @@ fn page_name(page: usize) -> &'static str {
         "All records",
         "Record details",
         "Chart of accounts",
+        "Employees",
     ]
     .get(page)
     .copied()
@@ -209,6 +210,14 @@ impl ShopApp {
                 if !open {
                     return;
                 }
+                table_export(ui, category, || {
+                    let mut export = vec![headers(["Type", "Record", "Summary"])];
+                    export.extend(rows.iter().map(|&index| {
+                        let r = &self.nav.index[index];
+                        vec![r.kind.clone(), r.title.clone(), r.summary.clone()]
+                    }));
+                    export
+                });
                 let limit = self
                     .search_groups
                     .shown
@@ -245,17 +254,140 @@ impl ShopApp {
         }
     }
     fn grouped_result_row(&mut self, ui: &mut Ui, record: &records::Record, query: &str) {
+        self.search_result_row(ui, record, query, 2);
+        ui.separator();
+    }
+
+    fn search_result_row(&mut self, ui: &mut Ui, record: &records::Record, query: &str, snippet_limit: usize) {
+        let mut open = None;
         ui.horizontal_wrapped(|ui| {
             badge(ui, &record.kind);
             if ui.link(RichText::new(&record.title).strong()).clicked() {
-                self.open_record(record.target.clone(), false);
+                open = Some((record.target.clone(), false));
             }
             if ui.small_button("Open in new tab").clicked() {
-                self.open_record(record.target.clone(), true);
+                open = Some((record.target.clone(), true));
             }
         });
-        if !record.summary.is_empty() {
+        let details = match record.target {
+            Target::Document(id) => self.d.invoices.iter().find(|i| i.id == id).map(|i| {
+                let estimate = self.d.is_estimate(i);
+                let mut identity = vec![("Date", i.date.clone()), ("Status", self.d.status(i))];
+                if estimate {
+                    identity.push(("Valid through", self.d.estimate_expiry(i)));
+                } else {
+                    identity.push(("Due date", i.due.clone()));
+                }
+                let mut amounts = vec![("Subtotal", money(i.subtotal())), ("HST", money(i.hst())), ("Total", money(i.total()))];
+                if !estimate && i.status == "Posted" {
+                    amounts.push(("Balance due", money(self.d.balance(i))));
+                }
+                (identity, amounts)
+            }),
+            Target::Expense(id) => self.d.expenses.iter().find(|e| e.id == id).map(|e| {
+                 (vec![("Date", e.date.clone()), ("Due date", e.due.clone()),
+                    ("Category", e.category.clone())],
+                 vec![("Subtotal", money(e.net)), ("HST", money(e.hst)), ("Total", money(e.net + e.hst)),
+                    ("Balance due", money(self.d.bill_balance(e)))])
+            }),
+            Target::Customer(id) => self.d.customers.iter().find(|c| c.id == id).map(|c| {
+                 (vec![("Phone", c.phone.clone()), ("Email", c.email.clone())], vec![])
+            }),
+            Target::Vehicle(id, index) => self.d.customers.iter().find(|c| c.id == id).and_then(|c| {
+                 c.vehicles.get(index).map(|v| (vec![("Plate", v.plate.clone()),
+                    ("VIN", v.vin.clone()), ("Mileage", v.mileage.clone())], vec![]))
+            }),
+            _ => None,
+        };
+        let mut related = Vec::new();
+        let invoice = match record.target {
+            Target::Document(id) => self.d.invoices.iter().find(|i| i.id == id),
+            _ => None,
+        };
+        let mut customer = None;
+        let mut vehicles = Vec::new();
+        match record.target {
+            Target::Document(_) => if let Some(i) = invoice {
+                customer = Some(i.customer);
+                vehicles = i.vehicle_indexes();
+            },
+            Target::Customer(id) => if let Some(c) = self.d.customers.iter().find(|c| c.id == id) {
+                related.extend(c.vehicles.iter().enumerate().map(|(index, v)| {
+                    (format!("Vehicle: {}", v.name), Some(Target::Vehicle(id, index)))
+                }));
+            },
+            Target::Vehicle(id, _) => customer = Some(id),
+            Target::Expense(id) => if let Some(e) = self.d.expenses.iter().find(|e| e.id == id) {
+                let supplier = self.d.ops.vendors.iter().find(|v| v.name == e.vendor)
+                    .map(|v| Target::Stored("ops.vendors".into(), format!("id:{}", v.id)));
+                related.push((format!("Supplier: {}", e.vendor), supplier));
+                customer = e.customer;
+                vehicles.extend(e.vehicle);
+            },
+            _ => {}
+        }
+        if let Some(id) = customer {
+            if let Some(c) = self.d.customers.iter().find(|c| c.id == id) {
+                related.push((format!("Customer: {}", c.name), Some(Target::Customer(id))));
+                related.extend(vehicles.into_iter().filter_map(|index| c.vehicles.get(index).map(|v| {
+                    (format!("Vehicle: {}", v.name), Some(Target::Vehicle(id, index)))
+                })));
+            }
+        }
+        if !related.is_empty() {
+            let show_links = |ui: &mut Ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (label, target) in related {
+                        if let Some(target) = target {
+                            if customer_link(ui, &label, 14.).on_hover_text("Open card").clicked() {
+                                open = Some((target, false));
+                            }
+                        } else {
+                            ui.label(label);
+                        }
+                    }
+                });
+            };
+            if let Target::Customer(id) = record.target {
+                ui.indent(("search_customer_vehicles", id), show_links);
+            } else {
+                show_links(ui);
+            }
+        }
+        if let Some((identity, amounts)) = &details {
+            for line in [identity, amounts] {
+                if !line.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, value) in line.iter().filter(|(_, value)| !value.trim().is_empty()) {
+                            let text = RichText::new(format!("{label}: {value}"));
+                            ui.label(if matches!(*label, "Total" | "Balance due") { text.strong() } else { text });
+                        }
+                    });
+                }
+            }
+        } else if !record.summary.is_empty() {
             muted(ui, &record.summary);
+        }
+        if let Some(i) = invoice {
+            if !i.note.trim().is_empty() {
+                ui.label(format!("Customer notes: {}", i.note.trim()));
+            }
+            let show_line = |ui: &mut Ui, line: &Line| {
+                let description = self.d.line_description(i, line);
+                ui.label(format!("{description} · Qty {} × {} = {}",
+                    line.qty, money(line.price), money(line.net())));
+            };
+            if !i.lines.is_empty() {
+                ui.label(RichText::new("Invoice lines").strong());
+                for line in &i.lines { show_line(ui, line); }
+            }
+        }
+        if let Some((target, new_tab)) = open {
+            self.open_search_target(target, new_tab);
+            return;
+        }
+        if invoice.is_some() || (details.is_some() && query.trim().is_empty()) {
+            return;
         }
         let mut fields = vec![];
         records::fields(&record.value, "", &mut fields);
@@ -265,14 +397,13 @@ impl ShopApp {
                 !k.ends_with("Id")
                     && (query.is_empty() || records::matches(query, &format!("{k} {v}")))
             })
-            .take(2)
+            .take(snippet_limit)
             .map(|(k, v)| format!("{k}: {}", v.chars().take(130).collect::<String>()))
             .collect::<Vec<_>>()
             .join(" · ");
         if !snippet.is_empty() {
             ui.label(snippet);
         }
-        ui.separator();
     }
     fn friendly_tab_title(&self, view: &View) -> String {
         let id = if view.dialog == "detail" {
@@ -314,7 +445,7 @@ impl ShopApp {
         }
     }
     pub(super) fn page_search_bar(&mut self, ui: &mut Ui) {
-        let page = self.page.min(12);
+        let page = self.page.min(self.page_queries.len() - 1);
         let tab = self.active_tab_id();
         ui.horizontal(|ui| {
             let query = &mut self.page_queries[page];
@@ -421,6 +552,13 @@ impl ShopApp {
                     }
                 });
         }
+        let customer_rows = self.nav.index.iter().enumerate().filter_map(|(index, record)| {
+            match record.target {
+                Target::Customer(id) => Some((id, index)),
+                _ => None,
+            }
+        }).collect::<std::collections::HashMap<_, _>>();
+        let mut seen = std::collections::HashSet::new();
         let indices = self
             .nav
             .index
@@ -432,7 +570,11 @@ impl ShopApp {
                     && records::matches(&query, &r.text)
                     && (!global || records::matches(&self.search, &r.text))
             })
-            .map(|(n, _)| n)
+            .map(|(n, record)| match record.target {
+                Target::Vehicle(id, _) => customer_rows.get(&id).copied().unwrap_or(n),
+                _ => n,
+            })
+            .filter(|n| seen.insert(*n))
             .collect::<Vec<_>>();
         if global {
             self.grouped_search_results(ui, &indices, &query);
@@ -458,35 +600,7 @@ impl ShopApp {
             .map(|&n| self.nav.index[n].clone())
             .collect::<Vec<_>>();
         for record in results {
-            card().inner_margin(12).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    badge(ui, &record.kind);
-                    if ui.link(RichText::new(&record.title).strong()).clicked() {
-                        self.open_record(record.target.clone(), false);
-                    }
-                    if ui.small_button("Open in new tab").clicked() {
-                        self.open_record(record.target.clone(), true);
-                    }
-                });
-                if !record.summary.is_empty() {
-                    muted(ui, &record.summary);
-                }
-                let mut fields = vec![];
-                records::fields(&record.value, "", &mut fields);
-                let snippet = fields
-                    .iter()
-                    .filter(|(k, v)| {
-                        !k.ends_with("Id")
-                            && (query.is_empty() || records::matches(&query, &format!("{k} {v}")))
-                    })
-                    .take(3)
-                    .map(|(k, v)| format!("{k}: {}", v.chars().take(160).collect::<String>()))
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                if !snippet.is_empty() {
-                    ui.label(snippet);
-                }
-            });
+            card().inner_margin(12).show(ui, |ui| self.search_result_row(ui, &record, &query, 3));
             ui.add_space(8.);
         }
         if indices.len() > limit && ui.button("Show 100 more records").clicked() {
@@ -509,8 +623,10 @@ impl ShopApp {
         self.dialog.clear();
         self.page_queries[11].clear();
         self.search.clear();
-        if let Target::Document(id) = target {
-            self.view_invoice(id);
+        match target {
+            Target::Document(id) => self.view_invoice(id),
+            Target::Vehicle(..) => self.dialog = "vehicle_card".into(),
+            _ => {}
         }
     }
     pub(super) fn open_journal_source(&mut self, index: usize) {
@@ -587,6 +703,12 @@ impl ShopApp {
                             "{} · {} · {}",
                             entry.date, entry.journal, entry.memo
                         ));
+                        table_export(ui, "entry-splits", || {
+                            let mut rows = vec![headers(["Date", "Reference", "Account", "Debit", "Credit"])];
+                            rows.extend(entry.splits.iter().map(|(name, amount)| vec![entry.date.clone(),
+                                entry.reference.clone(), name.clone(), decimal((*amount).max(0)), decimal(amount.saturating_neg().max(0))]));
+                            rows
+                        });
                         Grid::new("entry_splits").num_columns(3).show(ui, |ui| {
                             for h in ["ACCOUNT", "DEBIT", "CREDIT"] {
                                 muted(ui, h);
@@ -635,16 +757,19 @@ impl ShopApp {
         ui.add_space(14.);
         let mut fields = vec![];
         records::fields(&record.value, "", &mut fields);
+        fields.retain(|(k, v)| records::matches(&self.search, &format!("{k} {v}")));
         card().show(ui, |ui| {
+            table_export(ui, "record-fields", || {
+                let mut rows = vec![headers(["Field", "Value"])];
+                rows.extend(fields.iter().map(|(k, v)| vec![k.clone(), v.clone()]));
+                rows
+            });
             Grid::new("record_fields")
                 .num_columns(2)
                 .spacing([24., 10.])
                 .striped(true)
                 .show(ui, |ui| {
-                    for (k, v) in fields
-                        .iter()
-                        .filter(|(k, v)| records::matches(&self.search, &format!("{k} {v}")))
-                    {
+                    for (k, v) in &fields {
                         muted(ui, k);
                         ui.add(Label::new(v).wrap());
                         ui.end_row();
@@ -756,18 +881,64 @@ impl ShopApp {
             .map(|tab| !tab.back.is_empty())
             .unwrap_or(false)
     }
+    pub(super) fn account_back_label(&self) -> Option<&'static str> {
+        let previous = self.nav.tabs.get(self.nav.active)?.back.last()?;
+        match (self.dialog.as_str(), previous.dialog.as_str()) {
+            ("customer" | "vehicle_card" | "vendor" | "detail", "") if previous.page == 10 => Some("Back to search results"),
+            ("employee_card", "") if previous.page == 13 => Some("Back to employees"),
+            ("employee_card", _) => Some("Back"),
+            ("detail" | "customer" | "vehicle_card", "employee_card") => Some("Back to employee"),
+            ("vehicle_card", "customer") => Some("Back to customer"),
+            ("vehicle_card", "detail") => Some("Back to invoice"),
+            ("vehicle_card", "history") => Some("Back to service history"),
+            ("vehicle_card", "") if previous.page == 6 => Some("Back to report"),
+            ("vehicle_card", "") if previous.page == 13 => Some("Back to employees"),
+            ("vehicle_card", _) => Some("Back"),
+            ("detail" | "statement" | "customer", "vehicle_card") => Some("Back to vehicle"),
+            ("customer" | "detail", "") if previous.page == 6 => Some("Back to report"),
+            ("purchase_detail", "") if previous.page == 6 => Some("Back to report"),
+            ("customer", "") if previous.page == 13 => Some("Back to employees"),
+            ("detail", "customer") => Some("Back to customer"),
+            ("detail", "history") => Some("Back to service history"),
+            ("purchase_detail", "vendor") => Some("Back to supplier"),
+            _ => None,
+        }
+    }
+    fn open_search_target(&mut self, target: Target, new_tab: bool) {
+        self.open_record(target.clone(), new_tab);
+        match target {
+            Target::Customer(id) => if let Some(c) = self.d.customers.iter().find(|c| c.id == id) {
+                self.customer = c.clone();
+                self.customer_tab = 0;
+                self.work.return_to.clear();
+                self.dialog = "customer".into();
+            },
+            Target::Stored(group, key) if group == "ops.vendors" => {
+                let id = key.strip_prefix("id:").and_then(|id| id.parse::<u64>().ok());
+                if let Some(v) = self.d.ops.vendors.iter().find(|v| Some(v.id) == id) {
+                    self.work.vendor = v.clone();
+                    self.workspace_tab = 0;
+                    self.dialog = "vendor".into();
+                }
+            }
+            _ => {}
+        }
+    }
     pub(super) fn current_page_label(&self) -> &'static str {
         page_name(self.page)
     }
     pub(super) fn navigate_page(&mut self, page: usize) {
         self.sync_navigation();
+        if page == 4 {
+            self.work.purchase_tab = 1;
+        }
         self.pending_workspace_close = false;
         self.pending_workspace_close_dialog.clear();
         self.page = page;
         self.dialog.clear();
         self.record = None;
         self.unlock = false;
-        self.search = self.page_queries[page.min(12)].clone();
+        self.search = self.page_queries[page.min(self.page_queries.len() - 1)].clone();
     }
     pub(super) fn open_global_search(&mut self) {
         // Search is a workspace; the top query never becomes a local page filter.
@@ -986,7 +1157,7 @@ struct View {
     popup_fullscreen: bool,
     work: WorkView,
     global_query: String,
-    page_queries: [String; 13],
+    page_queries: [String; 14],
     record: Option<crate::records::Target>,
     search_kind: String,
     brand: crate::branding::DocumentStyle,
@@ -1005,6 +1176,8 @@ struct View {
     report: usize,
     journal: usize,
     customer: Customer,
+    customer_tab: usize,
+    workspace_tab: usize,
     lines: Vec<EditLine>,
     invoice_customer: u64,
     invoice_vehicle: usize,
@@ -1066,6 +1239,8 @@ impl ShopApp {
             report: self.report.clone(),
             journal: self.journal.clone(),
             customer: self.customer.clone(),
+            customer_tab: self.customer_tab,
+            workspace_tab: self.workspace_tab,
             lines: self.lines.clone(),
             invoice_customer: self.invoice_customer.clone(),
             invoice_vehicle: self.invoice_vehicle.clone(),
@@ -1115,6 +1290,8 @@ impl ShopApp {
         self.report = view.report.clone();
         self.journal = view.journal.clone();
         self.customer = view.customer.clone();
+        self.customer_tab = view.customer_tab;
+        self.workspace_tab = view.workspace_tab;
         self.lines = view.lines.clone();
         self.invoice_customer = view.invoice_customer.clone();
         self.invoice_vehicle = view.invoice_vehicle.clone();
@@ -1204,6 +1381,96 @@ mod tests {
             })
             .unwrap_or_else(|| panic!("Text not rendered: {needle}"))
     }
+    #[test]
+    fn invoice_search_shows_customer_vehicle_and_amounts_without_opening_record() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        let index = app.d.invoices.iter().position(|i| {
+            i.status == "Posted" && !app.d.is_estimate(i) && !app.d.vehicle_name(i).is_empty()
+        }).unwrap();
+        let mut invoice = app.d.invoices[index].clone();
+        invoice.note = "Call before starting work".into();
+        invoice.lines[0].description = "Inspect front brakes".into();
+        invoice.lines[0].category = "Labour".into();
+        invoice.lines[0].hours = 125;
+        invoice.lines[0].qty = 2;
+        invoice.lines[0].price = 9000;
+        let mut extra = invoice.lines[0].clone();
+        extra.description = "Brake pads".into();
+        extra.category = "Parts".into();
+        extra.qty = 3;
+        extra.price = 2500;
+        invoice.lines.resize(4, extra.clone());
+        extra.description = "Brake hardware".into();
+        invoice.lines.push(extra);
+        app.d.invoices[index] = invoice.clone();
+        let details = [
+            format!("Customer: {}", app.d.customer(invoice.customer)),
+            format!("Vehicle: {}", app.d.vehicle_name(&invoice)),
+            format!("Subtotal: {}", money(invoice.subtotal())),
+            format!("HST: {}", money(invoice.hst())),
+            format!("Total: {}", money(invoice.total())),
+            format!("Balance due: {}", money(app.d.balance(&invoice))),
+            "Customer notes: Call before starting work".into(),
+            "Inspect front brakes · Qty 2 × $90.00 = $180.00".into(),
+            "Brake hardware · Qty 3 × $25.00 = $75.00".into(),
+        ];
+        app.global_query = invoice.number.clone();
+        app.search_kind = "Invoice".into();
+        app.page = 10;
+        let output = frame(&mut app, &ctx, vec![], 2);
+        assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Text(text) if text.galley.job.text.contains("1.25 h") || text.galley.job.text.contains("2.50 h")
+        )));
+        for detail in &details {
+            text_position(&output, detail);
+        }
+        assert!(app.dialog.is_empty());
+        click(&mut app, &ctx, text_position(&output, &details[0]), 2);
+        assert_eq!(app.dialog, "customer");
+        assert_eq!(app.customer.id, invoice.customer);
+        app.sync_navigation();
+        assert_eq!(app.account_back_label(), Some("Back to search results"));
+        app.history_step(false);
+        assert_eq!(app.global_query, invoice.number);
+        let output = frame(&mut app, &ctx, vec![], 2);
+        click(&mut app, &ctx, text_position(&output, &details[1]), 2);
+        assert_eq!(app.dialog, "vehicle_card");
+        assert_eq!(app.record, Some(Target::Vehicle(invoice.customer, invoice.vehicle)));
+    }
+
+    #[test]
+    fn vehicle_matches_are_grouped_under_a_single_customer_result() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        let customer = &mut app.d.customers[0];
+        customer.name = "Grouping Test Customer".into();
+        customer.vehicles = vec![Vehicle {
+            name: "First test vehicle".into(),
+            plate: "GROUPTEST-01".into(),
+            ..Default::default()
+        }, Vehicle {
+            name: "Second test vehicle".into(),
+            plate: "GROUPTEST-02".into(),
+            ..Default::default()
+        }];
+        let id = customer.id;
+        app.global_query = "GROUPTEST".into();
+        app.search_kind = "Vehicle".into();
+        app.page = 10;
+        let output = frame(&mut app, &ctx, vec![], 2);
+        text_position(&output, "Customers & vehicles · 1");
+        text_position(&output, "Grouping Test Customer");
+        text_position(&output, "Vehicle: First test vehicle");
+        assert_eq!(output.shapes.iter().filter(|shape| {
+            matches!(&shape.shape, Shape::Text(text) if text.galley.job.text == "Open in new tab")
+        }).count(), 1);
+        let pos = text_position(&output, "Vehicle: Second test vehicle");
+        click(&mut app, &ctx, pos, 2);
+        assert_eq!(app.record, Some(Target::Vehicle(id, 1)));
+        assert_eq!(app.dialog, "vehicle_card");
+    }
+
     #[test]
     fn clearing_discount_keeps_totals_and_can_save_an_invoice_or_estimate() {
         let ctx = Context::default();

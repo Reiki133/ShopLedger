@@ -63,6 +63,8 @@ pub struct Companies {
     pub companies: Vec<Company>,
     #[serde(default)]
     pub appearance: Appearance,
+    #[serde(default)]
+    pub overview: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(skip)]
     pub root: PathBuf,
 }
@@ -85,6 +87,7 @@ impl Companies {
                     archived: false,
                 }],
                 appearance: Appearance::default(),
+                overview: Default::default(),
                 root: root.clone(),
             }
         };
