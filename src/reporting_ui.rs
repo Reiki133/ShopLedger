@@ -564,7 +564,7 @@ impl ShopApp {
                                     }
                                 }
                                 Row::Money(label, get) => {
-                                    ui.label(RichText::new(label).strong().color(GREEN));
+                                    ui.label(RichText::new(label).strong().color(accent()));
                                     let amounts = matrix.totals.iter().copied().map(get).collect::<Vec<_>>();
                                     amount_cells(ui, &amounts, variance, true);
                                     ui.end_row();

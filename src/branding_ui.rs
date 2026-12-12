@@ -25,16 +25,15 @@ impl ShopApp {
     fn live_brand_preview(&mut self, ui: &mut Ui, height: f32) {
         ui.label(RichText::new("Live page preview").size(18.).strong());
         ui.horizontal_wrapped(|ui| {
-            let estimate = self.brand_preview.estimate;
             ui.selectable_value(
                 &mut self.brand_preview.estimate,
                 false,
-                RichText::new("Invoice").color(if !estimate { Color32::WHITE } else { INK }),
+                RichText::new("Invoice").color(ink()),
             );
             ui.selectable_value(
                 &mut self.brand_preview.estimate,
                 true,
-                RichText::new("Estimate").color(if estimate { Color32::WHITE } else { INK }),
+                RichText::new("Estimate").color(ink()),
             );
             ui.add(Slider::new(&mut self.brand_preview.zoom, 0.75..=2.).text("Zoom"));
         });
@@ -63,7 +62,7 @@ impl ShopApp {
             }
         }
         if !self.brand_preview.error.is_empty() {
-            ui.colored_label(ORANGE, &self.brand_preview.error);
+            ui.colored_label(orange_color(), &self.brand_preview.error);
             return;
         }
         let Some(scene) = &self.brand_preview.scene else {
@@ -175,7 +174,7 @@ impl ShopApp {
                         }
                     }
                 }
-                painter.rect_stroke(rect, 0., Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
+                painter.rect_stroke(rect, 0., Stroke::new(1.0_f32, border_color()), StrokeKind::Inside);
             });
     }
     pub(super) fn branding_entry(&mut self, ui: &mut Ui) {
@@ -240,7 +239,7 @@ impl ShopApp {
             }
         });
         if self.brand != self.d.ops.document_style {
-            ui.colored_label(ORANGE, "Unsaved design changes · previewing your draft");
+            ui.colored_label(orange_color(), "Unsaved design changes · previewing your draft");
         }
         ui.separator();
         let height = (ui.ctx().screen_rect().height() - 245.).max(350.);
@@ -267,9 +266,9 @@ impl ShopApp {
                     .selectable_label(
                         self.brand.layout == layout,
                         RichText::new(layout).color(if self.brand.layout == layout {
-                            Color32::WHITE
+                            ink()
                         } else {
-                            INK
+                            ink()
                         }),
                     )
                     .on_hover_text(description)

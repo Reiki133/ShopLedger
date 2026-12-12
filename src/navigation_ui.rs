@@ -132,9 +132,9 @@ impl ShopApp {
                         self.search_groups.selected.is_empty(),
                         RichText::new(format!("All categories ({})", indices.len())).color(
                             if self.search_groups.selected.is_empty() {
-                                Color32::WHITE
+                                ink()
                             } else {
-                                INK
+                                ink()
                             },
                         ),
                     )
@@ -149,9 +149,9 @@ impl ShopApp {
                                 self.search_groups.selected == category,
                                 RichText::new(format!("{category} ({})", rows.len())).color(
                                     if self.search_groups.selected == category {
-                                        Color32::WHITE
+                                        ink()
                                     } else {
-                                        INK
+                                        ink()
                                     },
                                 ),
                             )
@@ -327,7 +327,7 @@ impl ShopApp {
                     format!("Search {}", page_name(page))
                 })
                 .size(12.)
-                .color(MUTED),
+                .color(muted_color()),
             );
             ui.add(
                 TextEdit::singleline(query)
@@ -850,7 +850,7 @@ impl ShopApp {
         TopBottomPanel::top("workspace_tabs")
             .frame(
                 Frame::new()
-                    .fill(Color32::WHITE)
+                    .fill(card_color())
                     .inner_margin(Margin::symmetric(20, 5)),
             )
             .show(ctx, |ui| {
@@ -900,7 +900,7 @@ impl ShopApp {
                                     let short = title.chars().take(27).collect::<String>();
                                     ui.push_id(tab.id, |ui| {
                                         Frame::new()
-                                            .fill(if index == self.nav.active { PALE } else { BG })
+                                            .fill(if index == self.nav.active { pale_color() } else { bg_color() })
                                             .corner_radius(5.)
                                             .inner_margin(Margin::symmetric(6, 1))
                                             .show(ui, |ui| {
@@ -910,9 +910,9 @@ impl ShopApp {
                                                             index == self.nav.active,
                                                             RichText::new(short).color(
                                                                 if index == self.nav.active {
-                                                                    Color32::WHITE
+                                                                    ink()
                                                                 } else {
-                                                                    INK
+                                                                    ink()
                                                                 },
                                                             ),
                                                         )

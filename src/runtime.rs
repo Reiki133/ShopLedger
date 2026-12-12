@@ -19,10 +19,50 @@ pub struct Company {
     pub entity: String,
     pub archived: bool,
 }
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub struct CustomColors {
+    pub background: [u8; 3],
+    pub card: [u8; 3],
+    pub text: [u8; 3],
+    pub muted: [u8; 3],
+    pub accent: [u8; 3],
+    pub selection: [u8; 3],
+    pub border: [u8; 3],
+    pub warning: [u8; 3],
+}
+impl Default for CustomColors {
+    fn default() -> Self {
+        Self {
+            background: [246, 247, 243],
+            card: [255, 255, 255],
+            text: [30, 51, 47],
+            muted: [114, 128, 121],
+            accent: [35, 104, 79],
+            selection: [233, 241, 232],
+            border: [227, 232, 224],
+            warning: [174, 104, 48],
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub struct Appearance {
+    pub mode: String,
+    pub custom: CustomColors,
+}
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            mode: "light".into(),
+            custom: CustomColors::default(),
+        }
+    }
+}
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Companies {
     pub active: String,
     pub companies: Vec<Company>,
+    #[serde(default)]
+    pub appearance: Appearance,
     #[serde(skip)]
     pub root: PathBuf,
 }
@@ -44,6 +84,7 @@ impl Companies {
                     entity: "Sole proprietor".into(),
                     archived: false,
                 }],
+                appearance: Appearance::default(),
                 root: root.clone(),
             }
         };

@@ -73,8 +73,8 @@ impl ShopApp {
             .resizable(true)
             .frame(
                 Frame::new()
-                    .fill(Color32::WHITE)
-                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .fill(card_color())
+                    .stroke(Stroke::new(1.0_f32, border_color()))
                     .inner_margin(Margin::symmetric(20, 14)),
             )
             .show(ctx, |ui| {
@@ -93,7 +93,7 @@ impl ShopApp {
                 });
                 if self.pending_workspace_close {
                     Frame::new()
-                        .fill(Color32::from_rgb(251, 239, 222))
+                        .fill(warning_fill_color())
                         .corner_radius(6.)
                         .inner_margin(10)
                         .show(ui, |ui| {
@@ -101,7 +101,7 @@ impl ShopApp {
                                 ui.label(
                                     RichText::new("Discard unsaved changes?")
                                         .strong()
-                                        .color(ORANGE),
+                                        .color(orange_color()),
                                 );
                                 if ui.button("Keep editing").clicked() {
                                     self.pending_workspace_close = false;
@@ -137,7 +137,7 @@ impl ShopApp {
                         }
                         if !self.error.is_empty() {
                             ui.add_space(10.);
-                            ui.colored_label(ORANGE, &self.error);
+                            ui.colored_label(orange_color(), &self.error);
                         }
                     });
             });

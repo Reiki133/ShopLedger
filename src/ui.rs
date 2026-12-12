@@ -17,13 +17,162 @@ mod navigation_ui;
 #[path = "popup_ui.rs"]
 mod popup_ui;
 use std::path::PathBuf;
-const INK: Color32 = Color32::from_rgb(30, 51, 47);
-const MUTED: Color32 = Color32::from_rgb(114, 128, 121);
-const GREEN: Color32 = Color32::from_rgb(35, 104, 79);
-const BG: Color32 = Color32::from_rgb(246, 247, 243);
-const BORDER: Color32 = Color32::from_rgb(227, 232, 224);
-const PALE: Color32 = Color32::from_rgb(233, 241, 232);
-const ORANGE: Color32 = Color32::from_rgb(174, 104, 48);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Palette {
+    ink: Color32,
+    muted: Color32,
+    accent: Color32,
+    accent_fill: Color32,
+    bg: Color32,
+    card: Color32,
+    inset: Color32,
+    border: Color32,
+    pale: Color32,
+    orange: Color32,
+    warning_fill: Color32,
+    avatar_fill: Color32,
+}
+fn blend_rgb(a: [u8; 3], b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0., 1.);
+    Color32::from_rgb(
+        (a[0] as f32 * t + b.r() as f32 * (1. - t)).round() as u8,
+        (a[1] as f32 * t + b.g() as f32 * (1. - t)).round() as u8,
+        (a[2] as f32 * t + b.b() as f32 * (1. - t)).round() as u8,
+    )
+}
+fn luminance(c: Color32) -> f32 {
+    (0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32) / 255.
+}
+fn on_primary(c: Color32) -> Color32 {
+    if luminance(c) > 0.62 {
+        Color32::from_rgb(27, 34, 31)
+    } else {
+        Color32::WHITE
+    }
+}
+impl Palette {
+    fn light() -> Self {
+        Self {
+            ink: Color32::from_rgb(30, 51, 47),
+            muted: Color32::from_rgb(114, 128, 121),
+            accent: Color32::from_rgb(35, 104, 79),
+            accent_fill: Color32::from_rgb(35, 104, 79),
+            bg: Color32::from_rgb(246, 247, 243),
+            card: Color32::WHITE,
+            inset: Color32::WHITE,
+            border: Color32::from_rgb(227, 232, 224),
+            pale: Color32::from_rgb(233, 241, 232),
+            orange: Color32::from_rgb(174, 104, 48),
+            warning_fill: Color32::from_rgb(251, 239, 222),
+            avatar_fill: Color32::from_rgb(230, 237, 222),
+        }
+    }
+    fn dark() -> Self {
+        Self {
+            ink: Color32::from_rgb(230, 237, 232),
+            muted: Color32::from_rgb(154, 168, 160),
+            accent: Color32::from_rgb(110, 210, 160),
+            accent_fill: Color32::from_rgb(35, 104, 79),
+            bg: Color32::from_rgb(18, 22, 20),
+            card: Color32::from_rgb(27, 34, 31),
+            inset: Color32::from_rgb(18, 22, 20),
+            border: Color32::from_rgb(55, 70, 62),
+            pale: Color32::from_rgb(30, 50, 42),
+            orange: Color32::from_rgb(232, 164, 96),
+            warning_fill: Color32::from_rgb(62, 48, 32),
+            avatar_fill: Color32::from_rgb(36, 56, 44),
+        }
+    }
+    fn custom(c: &runtime::CustomColors) -> Self {
+        let card = Color32::from_rgb(c.card[0], c.card[1], c.card[2]);
+        let accent = Color32::from_rgb(c.accent[0], c.accent[1], c.accent[2]);
+        Self {
+            ink: Color32::from_rgb(c.text[0], c.text[1], c.text[2]),
+            muted: Color32::from_rgb(c.muted[0], c.muted[1], c.muted[2]),
+            accent,
+            accent_fill: accent,
+            bg: Color32::from_rgb(c.background[0], c.background[1], c.background[2]),
+            card,
+            inset: card,
+            border: Color32::from_rgb(c.border[0], c.border[1], c.border[2]),
+            pale: Color32::from_rgb(c.selection[0], c.selection[1], c.selection[2]),
+            orange: Color32::from_rgb(c.warning[0], c.warning[1], c.warning[2]),
+            warning_fill: blend_rgb(c.warning, card, 0.28),
+            avatar_fill: blend_rgb(c.accent, card, 0.22),
+        }
+    }
+    fn from_appearance(a: &runtime::Appearance) -> Self {
+        match a.mode.as_str() {
+            "dark" => Self::dark(),
+            "custom" => Self::custom(&a.custom),
+            _ => Self::light(),
+        }
+    }
+}
+static PALETTE: std::sync::OnceLock<std::sync::Mutex<Palette>> = std::sync::OnceLock::new();
+pub(crate) fn current_palette() -> Palette {
+    *PALETTE
+        .get_or_init(|| std::sync::Mutex::new(Palette::light()))
+        .lock()
+        .unwrap()
+}
+fn set_palette(p: Palette) {
+    let lock = PALETTE.get_or_init(|| std::sync::Mutex::new(Palette::light()));
+    *lock.lock().unwrap() = p;
+}
+fn ink() -> Color32 { current_palette().ink }
+fn muted_color() -> Color32 { current_palette().muted }
+fn accent() -> Color32 { current_palette().accent }
+fn accent_fill() -> Color32 { current_palette().accent_fill }
+fn bg_color() -> Color32 { current_palette().bg }
+fn card_color() -> Color32 { current_palette().card }
+fn border_color() -> Color32 { current_palette().border }
+fn pale_color() -> Color32 { current_palette().pale }
+fn orange_color() -> Color32 { current_palette().orange }
+fn error_color() -> Color32 {
+    if luminance(current_palette().bg) > 0.35 {
+        Color32::from_rgb(175, 65, 42)
+    } else {
+        Color32::from_rgb(240, 120, 100)
+    }
+}
+fn warning_fill_color() -> Color32 { current_palette().warning_fill }
+fn avatar_fill_color() -> Color32 { current_palette().avatar_fill }
+fn apply_appearance(ctx: &Context, appearance: &runtime::Appearance) {
+    let p = Palette::from_appearance(appearance);
+    set_palette(p);
+    let mut style = (*ctx.style()).clone();
+    style.visuals = if luminance(p.bg) < 0.35 { Visuals::dark() } else { Visuals::light() };
+    style.visuals.override_text_color = Some(p.ink);
+    style.visuals.hyperlink_color = p.accent;
+    style.visuals.panel_fill = p.bg;
+    style.visuals.window_fill = p.card;
+    style.visuals.extreme_bg_color = p.inset;
+    style.visuals.faint_bg_color = p.bg;
+    style.visuals.code_bg_color = p.inset;
+    style.visuals.warn_fg_color = p.orange;
+    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    style.visuals.widgets.noninteractive.bg_fill = p.bg;
+    style.visuals.widgets.inactive.bg_fill = p.card;
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    style.visuals.widgets.hovered.bg_fill = p.pale;
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent_fill);
+    style.visuals.widgets.active.bg_fill = p.pale;
+    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent_fill);
+    style.visuals.widgets.open.bg_fill = p.pale;
+    style.visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.accent_fill);
+    style.visuals.selection.bg_fill = p.pale;
+    style.visuals.selection.stroke = Stroke::new(1.0_f32, p.accent_fill);
+    ctx.set_style(style);
+}
+fn appearance_color_row(ui: &mut Ui, label: &str, rgb: &mut [u8; 3]) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.color_edit_button_srgb(rgb)
+    })
+    .inner
+    .changed()
+}
 #[derive(Clone)]
 struct EditLine {
     desc: String,
@@ -107,6 +256,7 @@ pub struct ShopApp {
     item_cost: String,
     jmemo: String,
     unlock: bool,
+    appearance_custom: runtime::CustomColors,
 }
 impl ShopApp {
     pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<String>) -> Self {
@@ -115,18 +265,18 @@ impl ShopApp {
     fn from_context(ctx: &Context, shot: Option<String>) -> Self {
         let mut style = (*ctx.style()).clone();
         style.visuals = Visuals::light();
-        style.visuals.override_text_color = Some(INK);
-        style.visuals.panel_fill = BG;
-        style.visuals.window_fill = Color32::WHITE;
-        style.visuals.extreme_bg_color = Color32::WHITE;
-        style.visuals.faint_bg_color = BG;
-        style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-        style.visuals.widgets.inactive.bg_fill = Color32::WHITE;
-        style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-        style.visuals.widgets.hovered.bg_fill = PALE;
-        style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, GREEN);
-        style.visuals.selection.bg_fill = PALE;
-        style.visuals.selection.stroke = Stroke::new(1.0_f32, GREEN);
+        style.visuals.override_text_color = Some(ink());
+        style.visuals.panel_fill = bg_color();
+        style.visuals.window_fill = card_color();
+        style.visuals.extreme_bg_color = card_color();
+        style.visuals.faint_bg_color = bg_color();
+        style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border_color());
+        style.visuals.widgets.inactive.bg_fill = card_color();
+        style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border_color());
+        style.visuals.widgets.hovered.bg_fill = pale_color();
+        style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, accent_fill());
+        style.visuals.selection.bg_fill = pale_color();
+        style.visuals.selection.stroke = Stroke::new(1.0_f32, accent_fill());
         style.spacing.item_spacing = vec2(10., 10.);
         style.spacing.button_padding = vec2(14., 9.);
         style.spacing.interact_size.y = 36.;
@@ -182,6 +332,8 @@ impl ShopApp {
                 }
             }
         };
+        apply_appearance(ctx, &companies.appearance);
+        let appearance_custom = companies.appearance.custom.clone();
         let path = companies
             .current()
             .map(|c| c.file.clone())
@@ -304,6 +456,7 @@ impl ShopApp {
             item_cost: String::new(),
             jmemo: String::new(),
             unlock: false,
+            appearance_custom,
         }
     }
     fn commit(&mut self, action: impl FnOnce(&mut Data) -> Result<(), String>) {
@@ -542,7 +695,7 @@ impl ShopApp {
             ui.vertical(|ui| {
                 ui.label(RichText::new(title).size(29.).strong());
                 ui.add_space(2.);
-                ui.label(RichText::new(sub).color(MUTED));
+                ui.label(RichText::new(sub).color(muted_color()));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !action.is_empty() && primary(ui, action).clicked() {
@@ -613,7 +766,7 @@ impl ShopApp {
                 &money(outstanding),
                 &format!("{unpaid} invoices awaiting payment"),
                 "↗",
-                GREEN,
+                accent(),
             );
             metric(
                 &mut cols[1],
@@ -621,7 +774,7 @@ impl ShopApp {
                 &money(profit.revenue()),
                 "All posted revenue before HST",
                 "↗",
-                GREEN,
+                accent(),
             );
             metric(
                 &mut cols[2],
@@ -629,7 +782,7 @@ impl ShopApp {
                 &money(profit.costs()),
                 "COGS and expenses, net of recoverable HST",
                 "↘",
-                ORANGE,
+                orange_color(),
             );
         });
         ui.add_space(10.);
@@ -645,7 +798,7 @@ impl ShopApp {
                     &margin_text(margin),
                     &format!("{} profit", money(amount)),
                     "%",
-                    if amount < 0 { ORANGE } else { GREEN },
+                    if amount < 0 { orange_color() } else { accent() },
                 );
             }
         });
@@ -667,13 +820,13 @@ impl ShopApp {
                             ui.spacing_mut().interact_size.y = 20.;
                             ui.label(RichText::new("Revenue & costs").size(18.).strong());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new("Last 6 months").color(MUTED).size(12.));
+                                ui.label(RichText::new("Last 6 months").color(muted_color()).size(12.));
                             });
                         });
                         ui.add_space(9.);
                         ui.horizontal(|ui| {
-                            legend(ui, GREEN, "Revenue");
-                            legend(ui, Color32::from_rgb(193, 210, 181), "Costs");
+                            legend(ui, accent(), "Revenue");
+                            legend(ui, muted_color(), "Costs");
                         });
                         self.chart(ui);
                     });
@@ -694,7 +847,7 @@ impl ShopApp {
                             "!",
                             &money(overdue),
                             "overdue · time for a friendly reminder",
-                            ORANGE,
+                            orange_color(),
                         );
                         ui.separator();
                         let debtors: Vec<_> = self
@@ -773,13 +926,13 @@ impl ShopApp {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("✓  Your books stay on this computer")
-                    .color(MUTED)
+                    .color(muted_color())
                     .size(12.),
             );
-            ui.label(RichText::new("•").color(MUTED));
+            ui.label(RichText::new("•").color(muted_color()));
             ui.label(
                 RichText::new("CAD  ·  Ontario  ·  Regular HST method")
-                    .color(MUTED)
+                    .color(muted_color())
                     .size(12.),
             );
         });
@@ -808,14 +961,14 @@ impl ShopApp {
             let y = y_for(amount);
             p.line_segment(
                 [pos2(plot.left(), y), pos2(plot.right(), y)],
-                Stroke::new(1.0_f32, BORDER),
+                Stroke::new(1.0_f32, border_color()),
             );
             p.text(
                 pos2(plot.left() - 10., y),
                 Align2::RIGHT_CENTER,
                 format!("${:.1}k", amount / 100_000.),
                 FontId::proportional(11.),
-                MUTED,
+                muted_color(),
             );
         }
         let group = plot.width() / 6.;
@@ -823,8 +976,8 @@ impl ShopApp {
             let x = plot.left() + group * (k as f32 + 0.5);
             let bw = (group * 0.24).min(21.);
             for (dx, n, color) in [
-                (-bw - 2., value.revenue(), GREEN),
-                (2., value.costs(), Color32::from_rgb(193, 210, 181)),
+                (-bw - 2., value.revenue(), accent()),
+                (2., value.costs(), muted_color()),
             ] {
                 let (zero, value) = (y_for(0.), y_for(n as f32));
                 p.rect_filled(
@@ -841,7 +994,7 @@ impl ShopApp {
                 Align2::CENTER_CENTER,
                 month.label.split_whitespace().next().unwrap_or(&month.label),
                 FontId::proportional(12.),
-                MUTED,
+                muted_color(),
             );
         }
     }
@@ -896,7 +1049,7 @@ impl ShopApp {
             {
                 ui.allocate_ui(vec2(w - 10., 24.), |ui| {
                     ui.set_min_width(w - 10.);
-                    ui.label(RichText::new(*text).size(10.).color(MUTED).strong());
+                    ui.label(RichText::new(*text).size(10.).color(muted_color()).strong());
                 });
             }
         });
@@ -909,7 +1062,7 @@ impl ShopApp {
                         ui.set_min_width(col[0] - 10.);
                         ui.set_min_height(row_height);
                         if ui
-                            .link(RichText::new(&i.number).color(GREEN).strong())
+                            .link(RichText::new(&i.number).color(accent()).strong())
                             .clicked()
                         {
                             selected = Some(i.id)
@@ -926,7 +1079,7 @@ impl ShopApp {
                     ui.allocate_ui(vec2(col[2] - 10., row_height), |ui| {
                         ui.set_min_width(col[2] - 10.);
                         ui.set_min_height(row_height);
-                        if ui.link(RichText::new(self.d.vehicle_name(i)).color(MUTED).size(13.)).clicked() {
+                        if ui.link(RichText::new(self.d.vehicle_name(i)).color(muted_color()).size(13.)).clicked() {
                             selected_record = Some(crate::records::Target::Vehicle(i.customer, i.vehicle));
                         }
                     });
@@ -938,7 +1091,7 @@ impl ShopApp {
                         } else {
                             i.date.clone()
                         };
-                        ui.label(RichText::new(short_date(&date)).color(MUTED).size(12.));
+                        ui.label(RichText::new(short_date(&date)).color(muted_color()).size(12.));
                     });
                     ui.allocate_ui(vec2(col[4] - 10., row_height), |ui| {
                         ui.set_min_width(col[4] - 10.);
@@ -1069,13 +1222,13 @@ impl ShopApp {
                                     self.customer_tab = 0;
                                     self.dialog = "customer".into();
                                 }
-                                ui.label(RichText::new(&c.phone).color(MUTED));
+                                ui.label(RichText::new(&c.phone).color(muted_color()));
                                 if let Some(terms) = self.d.payment_terms(
                                     c.payment_terms_id.or(self.d.ops.default_customer_terms_id),
                                 ) {
                                     ui.label(
                                         RichText::new(format!("Terms: {}", terms.name))
-                                            .color(MUTED)
+                                            .color(muted_color())
                                             .size(12.),
                                     );
                                 }
@@ -1095,7 +1248,7 @@ impl ShopApp {
                             }
                             ui.label(
                                 RichText::new(format!("     {}  ·  {} km", v.plate, v.mileage))
-                                    .color(MUTED)
+                                    .color(muted_color())
                                     .size(12.),
                             );
                         }
@@ -1137,7 +1290,7 @@ impl ShopApp {
                     RichText::new("SERVICE PACKAGES")
                         .size(11.)
                         .strong()
-                        .color(MUTED),
+                        .color(muted_color()),
                 );
                 ui.label("Tax included · editable on each invoice");
             });
@@ -1155,12 +1308,12 @@ impl ShopApp {
                         continue;
                     }
                     Frame::new()
-                        .fill(BG)
+                        .fill(bg_color())
                         .corner_radius(6.)
                         .inner_margin(16)
                         .show(ui, |ui| {
                             ui.label(RichText::new(&package.name).strong());
-                            ui.label(RichText::new(target).size(22.).color(GREEN));
+                            ui.label(RichText::new(target).size(22.).color(accent()));
                             ui.horizontal(|ui| {
                                 if ui.small_button("Use on invoice  →").clicked() {
                                     self.new_invoice();
@@ -1464,7 +1617,7 @@ impl ShopApp {
                 &money(net),
                 "Business expenses, net of eligible ITCs",
                 "↘",
-                ORANGE,
+                orange_color(),
             );
             metric(
                 &mut c[1],
@@ -1472,7 +1625,7 @@ impl ShopApp {
                 &money(itc),
                 "Claimable HST in selected period",
                 "%",
-                GREEN,
+                accent(),
             );
             metric(
                 &mut c[2],
@@ -1480,7 +1633,7 @@ impl ShopApp {
                 &money(-self.d.account("Accounts payable", "0000", &today())),
                 "Outstanding supplier balances",
                 "≡",
-                GREEN,
+                accent(),
             );
         });
         ui.add_space(18.);
@@ -1685,7 +1838,7 @@ impl ShopApp {
             ui.add(TextEdit::singleline(&mut self.from).desired_width(100.));
             muted(ui, "to");
             ui.add(TextEdit::singleline(&mut self.to).desired_width(100.));
-            ui.label(RichText::new("CAD · accrual basis").size(12.).color(MUTED));
+            ui.label(RichText::new("CAD · accrual basis").size(12.).color(muted_color()));
         });
     }
     fn reports(&mut self, ui: &mut Ui) {
@@ -1700,7 +1853,7 @@ impl ShopApp {
             return;
         }
         if !date_valid(&self.from) || !date_valid(&self.to) || self.from > self.to {
-            ui.colored_label(ORANGE, "Choose a valid start and end date (YYYY-MM-DD).");
+            ui.colored_label(orange_color(), "Choose a valid start and end date (YYYY-MM-DD).");
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -1866,7 +2019,7 @@ impl ShopApp {
         }
         self.period_controls(ui);
         if !date_valid(&self.from) || !date_valid(&self.to) || self.from > self.to {
-            ui.colored_label(ORANGE, "Choose a valid start and end date (YYYY-MM-DD).");
+            ui.colored_label(orange_color(), "Choose a valid start and end date (YYYY-MM-DD).");
             return;
         }
 
@@ -2007,13 +2160,73 @@ impl ShopApp {
             "",
         );
         self.branding_entry(ui);
-        if ui.button("Connect to ShopLedger Server").clicked() {
-            if let Err(error) = std::env::current_exe().and_then(|exe| {
-                std::process::Command::new(exe).arg("--remote").spawn()
-            }) {
-                self.error = format!("Could not open remote sign-in: {error}");
-            }
+        ui.add_space(12.);
+        {
+            let ctx = ui.ctx().clone();
+            card().show(ui, |ui| {
+                ui.label(RichText::new("Appearance").size(18.).strong());
+                muted(ui, "Desktop window colors only. Invoice and PDF branding is unchanged.");
+                ui.add_space(6.);
+                ui.horizontal_wrapped(|ui| {
+                    for (mode, label) in [("light", "Light"), ("dark", "Dark"), ("custom", "Custom colors")] {
+                        if ui
+                            .selectable_label(self.work.companies.appearance.mode == mode, label)
+                            .clicked()
+                        {
+                            self.work.companies.appearance.mode = mode.into();
+                            if mode == "custom" {
+                                self.work.companies.appearance.custom =
+                                    self.appearance_custom.clone();
+                            }
+                            apply_appearance(&ctx, &self.work.companies.appearance);
+                            if let Err(e) = self.work.companies.save() {
+                                self.error = e;
+                            }
+                        }
+                    }
+                });
+                if self.work.companies.appearance.mode == "custom" {
+                    ui.add_space(8.);
+                    let mut changed = false;
+                    changed |= appearance_color_row(ui, "Background", &mut self.appearance_custom.background);
+                    changed |= appearance_color_row(ui, "Card / panel", &mut self.appearance_custom.card);
+                    changed |= appearance_color_row(ui, "Text", &mut self.appearance_custom.text);
+                    changed |= appearance_color_row(ui, "Muted text", &mut self.appearance_custom.muted);
+                    changed |= appearance_color_row(ui, "Accent", &mut self.appearance_custom.accent);
+                    changed |= appearance_color_row(ui, "Selection", &mut self.appearance_custom.selection);
+                    changed |= appearance_color_row(ui, "Border", &mut self.appearance_custom.border);
+                    changed |= appearance_color_row(ui, "Warning", &mut self.appearance_custom.warning);
+                    if changed {
+                        self.work.companies.appearance.custom = self.appearance_custom.clone();
+                        apply_appearance(&ctx, &self.work.companies.appearance);
+                        if let Err(e) = self.work.companies.save() {
+                            self.error = e;
+                        }
+                    }
+                    if ui.button("Reset custom colors").clicked() {
+                        self.appearance_custom = runtime::CustomColors::default();
+                        self.work.companies.appearance.custom = self.appearance_custom.clone();
+                        apply_appearance(&ctx, &self.work.companies.appearance);
+                        if let Err(e) = self.work.companies.save() {
+                            self.error = e;
+                        }
+                    }
+                }
+            });
         }
+        ui.add_space(12.);
+        card().show(ui, |ui| {
+            ui.label(RichText::new("Remote access").size(18.).strong());
+            muted(ui, "Connect to a hosted company in a separate window. The local company stays open.");
+            if ui.button("Connect to ShopLedger Server").clicked() {
+                if let Err(error) = std::env::current_exe().and_then(|exe| {
+                    std::process::Command::new(exe).arg("--remote").spawn()
+                }) {
+                    self.error = format!("Could not open remote sign-in: {error}");
+                }
+            }
+        });
+        ui.add_space(12.);
         card().show(ui,|ui|{ui.label(RichText::new("Business information").size(18.).strong());field(ui,"Shop name",&mut self.settings.shop);field(ui,"Address",&mut self.settings.address);field(ui,"Phone",&mut self.settings.phone);field(ui,"Email",&mut self.settings.email);field(ui,"HST registration number",&mut self.settings.hst_number);ui.add_space(8.);ui.label(RichText::new(format!("Ontario HST · {:.2}% current rate (regular method)",self.d.tax_rate(&today()) as f64/100.)).strong());muted(ui,"The tax rate is stored on each invoice. Effective-dated rates are managed below and frozen on posted invoices.");ui.add_space(12.);ui.label("Lawyer-reviewed footer wording (prints verbatim)");ui.add(TextEdit::multiline(&mut self.settings.legal).desired_rows(4).desired_width(f32::INFINITY));ui.add_space(10.);field(ui,"Soft lock through (YYYY-MM-DD, or blank)",&mut self.settings.lock_date);if primary(ui,"Save settings").clicked(){if !self.settings.lock_date.is_empty()&&!date_valid(&self.settings.lock_date){self.error="Enter a valid lock date".into()}else{let s=self.settings.clone();self.commit(|d|{d.settings=s;d.log("Business settings updated");Ok(())});}}});
         ui.add_space(18.);
         card().show(ui, |ui| {
@@ -2232,7 +2445,7 @@ impl ShopApp {
         });
         ui.add_space(10.);
         if correction {
-            ui.colored_label(ORANGE, "The invoice keeps its number. Saving posts a linked correction credit memo and replacement under separate journal references. Existing payments stay on the invoice.");
+            ui.colored_label(orange_color(), "The invoice keeps its number. Saving posts a linked correction credit memo and replacement under separate journal references. Existing payments stay on the invoice.");
             ui.horizontal_wrapped(|ui| {
                 ui.label("Correction date");
                 ui.add(TextEdit::singleline(&mut self.work.date).desired_width(110.));
@@ -2333,7 +2546,7 @@ impl ShopApp {
         for (k, line) in self.lines.iter_mut().enumerate() {
             ui.push_id(k, |ui| {
                 Frame::new()
-                    .fill(BG)
+                    .fill(bg_color())
                     .corner_radius(5.)
                     .inner_margin(12)
                     .show(ui, |ui| {
@@ -2492,8 +2705,8 @@ impl ShopApp {
         if ui
             .add_enabled(
                 ready,
-                Button::new(RichText::new(label).color(Color32::WHITE).strong())
-                    .fill(GREEN)
+                Button::new(RichText::new(label).color(on_primary(accent_fill())).strong())
+                    .fill(accent_fill())
                     .min_size(vec2(180., 38.)),
             )
             .clicked()
@@ -2671,7 +2884,7 @@ impl ShopApp {
         report_row(ui, "Invoice total", i.total(), false);
         report_row(ui, "Balance due", self.d.balance(i), true);
         if self.d.balance(i) > 0 {
-            card().fill(BG).show(ui, |ui| {
+            card().fill(bg_color()).show(ui, |ui| {
                 ui.label(RichText::new("Record a payment").size(17.).strong());
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Amount $");
@@ -2906,7 +3119,7 @@ impl ShopApp {
         ui.label(RichText::new("Linked vehicles").size(18.).strong());
         for (k, v) in self.customer.vehicles.iter_mut().enumerate() {
             ui.push_id(k, |ui| {
-                card().fill(BG).show(ui, |ui| {
+                card().fill(bg_color()).show(ui, |ui| {
                     field(ui, "Year, make & model *", &mut v.name);
                     ui.horizontal(|ui| {
                         ui.label("Plate");
@@ -3308,7 +3521,7 @@ impl ShopApp {
         });
         if self.pending_workspace_close {
             Frame::new()
-                .fill(Color32::from_rgb(251, 239, 222))
+                .fill(warning_fill_color())
                 .corner_radius(6.)
                 .inner_margin(10)
                 .show(ui, |ui| {
@@ -3316,7 +3529,7 @@ impl ShopApp {
                         ui.label(
                             RichText::new("Discard unsaved changes?")
                                 .strong()
-                                .color(ORANGE),
+                                .color(orange_color()),
                         );
                         if ui.button("Keep editing").clicked() {
                             self.pending_workspace_close = false;
@@ -3431,10 +3644,10 @@ impl ShopApp {
                     ui.checkbox(&mut self.unlock, "Allow an entry in a closed period (audited)");
                 }
                 if !self.error.is_empty() {
-                    ui.colored_label(ORANGE, &self.error);
+                    ui.colored_label(orange_color(), &self.error);
                 }
                 if !self.notice.is_empty() {
-                    ui.label(RichText::new(&self.notice).color(GREEN).size(12.));
+                    ui.label(RichText::new(&self.notice).color(accent()).size(12.));
                 }
             });
     }
@@ -3445,8 +3658,8 @@ impl ShopApp {
                     self.history_step(false);
                 }
             }
-            ui.label(RichText::new("Workspace").color(MUTED));
-            ui.label(RichText::new("›").color(MUTED));
+            ui.label(RichText::new("Workspace").color(muted_color()));
+            ui.label(RichText::new("›").color(muted_color()));
             ui.label(RichText::new(self.current_page_label()).strong());
             if self.full_page_dialog_active() {
                 let detail = match self.dialog.as_str() {
@@ -3454,8 +3667,8 @@ impl ShopApp {
                     "renew_estimate" => "Renew estimate",
                     _ => self.dialog.as_str(),
                 };
-                ui.label(RichText::new("›").color(MUTED));
-                ui.label(RichText::new(detail).color(MUTED));
+                ui.label(RichText::new("›").color(muted_color()));
+                ui.label(RichText::new(detail).color(muted_color()));
             }
         });
         ui.add_space(5.);
@@ -3593,7 +3806,7 @@ impl ShopApp {
             _ => "Details",
         };
         let mut open = true;
-        self.popup_window(ctx,title,"modal").open(&mut open).show(ctx,|ui|{self.popup_controls(ui);ScrollArea::both().id_salt(("modal_scroll",self.active_tab_id(),mode.clone(),self.popup_fullscreen)).auto_shrink([false,true]).max_height(ctx.screen_rect().height()-130.).show(ui,|ui|{match mode.as_str(){"branding"=>self.branding_editor(ui),"invoice"=>self.invoice_editor(ui),"detail"=>self.detail(ui),"customer"=>self.customer_editor(ui),"expense"=>self.purchase_editor(ui),"history"=>self.history(ui),"item"=>self.item_editor(ui),"journal"=>self.journal_editor(ui),"prices"=>{self.popup_width(ui,760.);ui.label("Every saved change to a common item's supplier cost and selling price.");for p in self.d.prices.iter().rev(){ui.add_space(8.);ui.label(RichText::new(format!("{} · {}",p.date,p.item)).strong());ui.label(format!("Cost {} → {} ({:+.1}%)   |   Selling price {} → {}",money(p.old_cost),money(p.new_cost),if p.old_cost>0{(p.new_cost-p.old_cost)as f64/p.old_cost as f64*100.}else{0.},money(p.old_price),money(p.new_price)));ui.separator();}if self.d.prices.is_empty(){muted(ui,"No changes yet. Edit a catalog item to start tracking.");}},"empty"=>{self.popup_width(ui,510.);ui.label("This clears the active sample books and starts with no customers or transactions. A dated backup is saved first. Use this only when you are ready to enter your own records.");if primary(ui,"Back up & start empty").clicked(){let b=self.store.as_ref().ok_or("Database unavailable".to_string()).and_then(|s|s.backup());match b{Ok(_)=>{self.commit(|d|{let settings=d.settings.clone();let catalog=d.catalog.clone();*d=Data::default();d.settings=settings;d.catalog=catalog;d.log("Empty business started after local backup");Ok(())});if self.error.is_empty(){self.dialog.clear()}},Err(e)=>self.error=e}}},_=>{}}if !self.d.settings.lock_date.is_empty(){ui.checkbox(&mut self.unlock,"Allow an entry in a closed period (audited)");}if !self.error.is_empty(){ui.add_space(10.);ui.colored_label(Color32::from_rgb(175,65,42),&self.error);}if !self.notice.is_empty(){ui.add_space(8.);ui.label(RichText::new(&self.notice).color(GREEN).size(12.));}});});
+        self.popup_window(ctx,title,"modal").open(&mut open).show(ctx,|ui|{self.popup_controls(ui);ScrollArea::both().id_salt(("modal_scroll",self.active_tab_id(),mode.clone(),self.popup_fullscreen)).auto_shrink([false,true]).max_height(ctx.screen_rect().height()-130.).show(ui,|ui|{match mode.as_str(){"branding"=>self.branding_editor(ui),"invoice"=>self.invoice_editor(ui),"detail"=>self.detail(ui),"customer"=>self.customer_editor(ui),"expense"=>self.purchase_editor(ui),"history"=>self.history(ui),"item"=>self.item_editor(ui),"journal"=>self.journal_editor(ui),"prices"=>{self.popup_width(ui,760.);ui.label("Every saved change to a common item's supplier cost and selling price.");for p in self.d.prices.iter().rev(){ui.add_space(8.);ui.label(RichText::new(format!("{} · {}",p.date,p.item)).strong());ui.label(format!("Cost {} → {} ({:+.1}%)   |   Selling price {} → {}",money(p.old_cost),money(p.new_cost),if p.old_cost>0{(p.new_cost-p.old_cost)as f64/p.old_cost as f64*100.}else{0.},money(p.old_price),money(p.new_price)));ui.separator();}if self.d.prices.is_empty(){muted(ui,"No changes yet. Edit a catalog item to start tracking.");}},"empty"=>{self.popup_width(ui,510.);ui.label("This clears the active sample books and starts with no customers or transactions. A dated backup is saved first. Use this only when you are ready to enter your own records.");if primary(ui,"Back up & start empty").clicked(){let b=self.store.as_ref().ok_or("Database unavailable".to_string()).and_then(|s|s.backup());match b{Ok(_)=>{self.commit(|d|{let settings=d.settings.clone();let catalog=d.catalog.clone();*d=Data::default();d.settings=settings;d.catalog=catalog;d.log("Empty business started after local backup");Ok(())});if self.error.is_empty(){self.dialog.clear()}},Err(e)=>self.error=e}}},_=>{}}if !self.d.settings.lock_date.is_empty(){ui.checkbox(&mut self.unlock,"Allow an entry in a closed period (audited)");}if !self.error.is_empty(){ui.add_space(10.);ui.colored_label(error_color(),&self.error);}if !self.notice.is_empty(){ui.add_space(8.);ui.label(RichText::new(&self.notice).color(accent()).size(12.));}});});
         if !open {
             if self.work.return_to == "invoice" {
                 self.dialog = "invoice".into();
@@ -3665,7 +3878,7 @@ impl eframe::App for ShopApp {
                         Align2::CENTER_CENTER,
                         "S",
                         FontId::proportional(24.),
-                        INK,
+                        Color32::from_rgb(30, 51, 47),
                     );
                     ui.label(
                         RichText::new("shopledger")
@@ -3759,7 +3972,7 @@ impl eframe::App for ShopApp {
             .exact_height(72.)
             .frame(
                 Frame::new()
-                    .fill(Color32::WHITE)
+                    .fill(card_color())
                     .inner_margin(Margin::symmetric(30, 16)),
             )
             .show(ctx, |ui| {
@@ -3769,14 +3982,14 @@ impl eframe::App for ShopApp {
                     ui.painter().circle_stroke(
                         search_icon.min + vec2(8., 8.),
                         6.,
-                        Stroke::new(1.5_f32, MUTED),
+                        Stroke::new(1.5_f32, muted_color()),
                     );
                     ui.painter().line_segment(
                         [
                             search_icon.min + vec2(12.5, 12.5),
                             search_icon.min + vec2(18., 18.),
                         ],
-                        Stroke::new(1.5_f32, MUTED),
+                        Stroke::new(1.5_f32, muted_color()),
                     );
                     let response = ui.add(
                         TextEdit::singleline(&mut self.global_query)
@@ -3799,14 +4012,14 @@ impl eframe::App for ShopApp {
                         if wide {
                             ui.label(
                                 RichText::new(Local::now().format("%a, %b %-d, %Y").to_string())
-                                    .color(MUTED)
+                                    .color(muted_color())
                                     .size(12.),
                             );
                         }
                         if self.d.demo && wide {
                             badge(ui, "Sample business");
                         }
-                        ui.menu_button(RichText::new("+  New").color(GREEN).strong(), |ui| {
+                        ui.menu_button(RichText::new("+  New").color(accent()).strong(), |ui| {
                             if ui.button("Invoice").clicked() {
                                 self.new_invoice();
                                 ui.close_menu();
@@ -3838,7 +4051,7 @@ impl eframe::App for ShopApp {
         self.record_workspace(ctx);
         TopBottomPanel::bottom("status")
             .exact_height(31.)
-            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(28, 5)))
+            .frame(Frame::new().fill(bg_color()).inner_margin(Margin::symmetric(28, 5)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if self.error.is_empty() {
@@ -3848,16 +4061,16 @@ impl eframe::App for ShopApp {
                             } else {
                                 &self.notice
                             })
-                            .color(GREEN)
+                            .color(accent())
                             .size(11.),
                         );
                     } else {
-                        ui.label(RichText::new(&self.error).color(ORANGE).size(11.));
+                        ui.label(RichText::new(&self.error).color(orange_color()).size(11.));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new("ShopLedger  /  Desktop accounting")
-                                .color(MUTED)
+                                .color(muted_color())
                                 .size(10.),
                         );
                     });
@@ -3866,7 +4079,7 @@ impl eframe::App for ShopApp {
         CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(BG)
+                    .fill(bg_color())
                     .inner_margin(Margin::symmetric(30, 26)),
             )
             .show(ctx, |ui| {
@@ -3918,8 +4131,8 @@ impl eframe::App for ShopApp {
 }
 fn card() -> Frame {
     Frame::new()
-        .fill(Color32::WHITE)
-        .stroke(Stroke::new(1.0_f32, BORDER))
+        .fill(card_color())
+        .stroke(Stroke::new(1.0_f32, border_color()))
         .corner_radius(10.)
         .inner_margin(20)
 }
@@ -3946,7 +4159,7 @@ fn journal_text(ui: &mut Ui, width: f32, text: &str) {
 }
 
 fn journal_link(ui: &mut Ui, text: &str) -> Response {
-    ui.add(Button::new(RichText::new(text).color(GREEN).underline()).frame(false).truncate())
+    ui.add(Button::new(RichText::new(text).color(accent()).underline()).frame(false).truncate())
 }
 
 fn journal_amount(ui: &mut Ui, width: f32, amount: Option<i64>) {
@@ -3987,30 +4200,30 @@ fn journal_matches(entry: &Entry, query: &str) -> bool {
 
 fn primary(ui: &mut Ui, s: &str) -> Response {
     ui.add(
-        Button::new(RichText::new(s).color(Color32::WHITE).strong())
-            .fill(GREEN)
+        Button::new(RichText::new(s).color(on_primary(accent_fill())).strong())
+            .fill(accent_fill())
             .stroke(Stroke::NONE)
             .corner_radius(6.),
     )
 }
 fn muted(ui: &mut Ui, s: &str) {
-    ui.label(RichText::new(s).color(MUTED).size(12.));
+    ui.label(RichText::new(s).color(muted_color()).size(12.));
 }
 fn customer_link(ui: &mut Ui, name: &str, size: f32) -> Response {
     ui.scope(|ui| {
-        ui.visuals_mut().hyperlink_color = INK;
+        ui.visuals_mut().hyperlink_color = ink();
         ui.link(RichText::new(name).size(size).underline().strong())
     })
     .inner
 }
 
 fn field(ui: &mut Ui, label: &str, text: &mut String) {
-    ui.label(RichText::new(label).size(12.).color(MUTED));
+    ui.label(RichText::new(label).size(12.).color(muted_color()));
     ui.add(TextEdit::singleline(text).desired_width(f32::INFINITY));
 }
 fn badge(ui: &mut Ui, s: &str) {
     let (color, fill) = if ["Overdue", "Outstanding"].contains(&s) {
-        (ORANGE, Color32::from_rgb(251, 239, 222))
+        (orange_color(), warning_fill_color())
     } else if [
         "Estimate",
         "Converted",
@@ -4021,9 +4234,9 @@ fn badge(ui: &mut Ui, s: &str) {
     ]
     .contains(&s)
     {
-        (MUTED, BG)
+        (muted_color(), bg_color())
     } else {
-        (GREEN, PALE)
+        (accent(), pale_color())
     };
     Frame::new()
         .fill(fill)
@@ -4036,7 +4249,7 @@ fn badge(ui: &mut Ui, s: &str) {
 fn avatar(ui: &mut Ui, name: &str, size: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     ui.painter()
-        .circle_filled(r.center(), size / 2., Color32::from_rgb(230, 237, 222));
+        .circle_filled(r.center(), size / 2., avatar_fill_color());
     let s = name
         .split_whitespace()
         .take(2)
@@ -4047,7 +4260,7 @@ fn avatar(ui: &mut Ui, name: &str, size: f32) {
         Align2::CENTER_CENTER,
         s,
         FontId::proportional(size * 0.33),
-        GREEN,
+        accent(),
     );
 }
 fn metric(ui: &mut Ui, label: &str, value: &str, sub: &str, icon: &str, color: Color32) {
@@ -4056,39 +4269,39 @@ fn metric(ui: &mut Ui, label: &str, value: &str, sub: &str, icon: &str, color: C
         ui.spacing_mut().item_spacing.y = 6.;
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(RichText::new(label).color(MUTED).size(10.).strong());
+            ui.label(RichText::new(label).color(muted_color()).size(10.).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(icon).size(18.).color(color));
             });
         });
         ui.add_space(13.);
-        ui.label(RichText::new(value).size(30.).strong().color(INK));
+        ui.label(RichText::new(value).size(30.).strong().color(ink()));
         ui.add_space(8.);
-        ui.label(RichText::new(sub).size(11.).color(MUTED));
+        ui.label(RichText::new(sub).size(11.).color(muted_color()));
     });
 }
 fn customer_metric(ui: &mut Ui, label: &str, value: &str) {
     Frame::new()
-        .fill(BG)
-        .stroke(Stroke::new(1.0_f32, BORDER))
+        .fill(bg_color())
+        .stroke(Stroke::new(1.0_f32, border_color()))
         .corner_radius(7.)
         .inner_margin(10)
         .show(ui, |ui| {
             ui.set_min_width(115.);
-            ui.label(RichText::new(label).size(10.).color(MUTED).strong());
+            ui.label(RichText::new(label).size(10.).color(muted_color()).strong());
             ui.label(RichText::new(value).size(15.).strong());
         });
 }
 fn legend(ui: &mut Ui, c: Color32, t: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(8., 8.), Sense::hover());
     ui.painter().rect_filled(r, 2., c);
-    ui.label(RichText::new(t).size(11.).color(MUTED));
+    ui.label(RichText::new(t).size(11.).color(muted_color()));
 }
 fn attention(ui: &mut Ui, icon: &str, v: &str, s: &str, c: Color32) {
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(34., 34.), Sense::hover());
         ui.painter()
-            .circle_filled(r.center(), 17., Color32::from_rgb(251, 239, 222));
+            .circle_filled(r.center(), 17., warning_fill_color());
         ui.painter().text(
             r.center(),
             Align2::CENTER_CENTER,
@@ -4098,7 +4311,7 @@ fn attention(ui: &mut Ui, icon: &str, v: &str, s: &str, c: Color32) {
         );
         ui.vertical(|ui| {
             ui.label(RichText::new(v).size(23.).strong().color(c));
-            ui.label(RichText::new(s).size(11.).color(MUTED));
+            ui.label(RichText::new(s).size(11.).color(muted_color()));
         });
     });
 }
@@ -4109,7 +4322,7 @@ fn report_row(ui: &mut Ui, name: &str, n: i64, strong: bool) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let t = RichText::new(money(n));
             ui.label(if strong {
-                t.strong().color(GREEN).size(19.)
+                t.strong().color(accent()).size(19.)
             } else {
                 t
             });
@@ -4198,6 +4411,39 @@ fn wild_match(pattern: &str, s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn appearance_dark_and_custom_palettes_persist() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        assert_eq!(app.work.companies.appearance.mode, "light");
+        app.work.companies.appearance.mode = "dark".into();
+        app.work.companies.save().unwrap();
+        apply_appearance(&ctx, &app.work.companies.appearance);
+        assert_eq!(ctx.style().visuals.panel_fill, Palette::dark().bg);
+        assert_eq!(ink(), Palette::dark().ink);
+        let reloaded = runtime::Companies::load(app.work.companies.root.clone()).unwrap();
+        assert_eq!(reloaded.appearance.mode, "dark");
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100., 800.))),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    ScrollArea::vertical().show(ui, |ui| app.settings(ui));
+                });
+            },
+        );
+        app.work.companies.appearance.mode = "custom".into();
+        app.work.companies.appearance.custom.background = [12, 14, 16];
+        app.work.companies.appearance.custom.text = [240, 244, 240];
+        app.appearance_custom = app.work.companies.appearance.custom.clone();
+        apply_appearance(&ctx, &app.work.companies.appearance);
+        assert_eq!(ctx.style().visuals.panel_fill, Color32::from_rgb(12, 14, 16));
+        assert_eq!(ink(), Color32::from_rgb(240, 244, 240));
+        app.work.companies.appearance = runtime::Appearance::default();
+        apply_appearance(&ctx, &app.work.companies.appearance);
+    }
     #[test]
     fn catalog_can_save_package_without_an_invoice() {
         let ctx = Context::default();

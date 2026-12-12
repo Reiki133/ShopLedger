@@ -229,11 +229,11 @@ impl ShopApp {
                     .iter()
                     .find(|c| c.id == self.invoice_customer)
                 {
-                    ui.label(RichText::new(&c.name).strong().color(INK));
+                    ui.label(RichText::new(&c.name).strong().color(ink()));
                     muted(ui, &format!("{}  {}", c.phone, c.email));
                     let due = self.d.customer_due(c.id);
                     if due > 0 {
-                        ui.colored_label(ORANGE, format!("Outstanding balance: {}", money(due)));
+                        ui.colored_label(orange_color(), format!("Outstanding balance: {}", money(due)));
                     }
                 }
             });
@@ -350,7 +350,7 @@ impl ShopApp {
                 if self.flow.adding_vehicle {
                     self.inline_vehicle_form(ui);
                 } else if let Some(v) = vehicles.get(self.invoice_vehicle) {
-                    ui.label(RichText::new(&v.name).strong().color(GREEN));
+                    ui.label(RichText::new(&v.name).strong().color(accent()));
                     muted(
                         ui,
                         &format!(
@@ -481,7 +481,7 @@ impl ShopApp {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("Valid through {}", short_date(&expiry))).strong());
             if status == "Expired" {
-                ui.colored_label(ORANGE, "Expired — renew before converting");
+                ui.colored_label(orange_color(), "Expired — renew before converting");
             } else if status == "Accepted" {
                 ui.label("Accepted — waiting to be invoiced");
             }
@@ -536,7 +536,7 @@ impl ShopApp {
     pub(super) fn estimate_workflow_page(&mut self, ui: &mut Ui) {
         let mode = self.dialog.clone();
         let Some(estimate) = self.d.invoices.iter().find(|invoice| invoice.id == self.selected).cloned() else {
-            ui.colored_label(ORANGE, "The selected estimate could not be found.");
+            ui.colored_label(orange_color(), "The selected estimate could not be found.");
             return;
         };
         ui.set_max_width(700.);
@@ -566,7 +566,7 @@ impl ShopApp {
             report_row(ui, "Invoice total", preview.total(), true);
             if estimate.rate != preview.rate {
                 ui.colored_label(
-                    ORANGE,
+                    orange_color(),
                     format!(
                         "The tax rate on this invoice date is {:.2}%; quoted pre-tax prices are retained.",
                         preview.rate as f64 / 100.
@@ -600,7 +600,7 @@ impl ShopApp {
             self.dialog = "detail".into();
         }
         if !self.error.is_empty() {
-            ui.colored_label(ORANGE, &self.error);
+            ui.colored_label(orange_color(), &self.error);
         }
     }
 }

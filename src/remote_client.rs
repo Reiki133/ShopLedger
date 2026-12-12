@@ -1127,6 +1127,12 @@ impl RemoteApp {
 
 impl eframe::App for RemoteApp {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.render(ctx);
+    }
+}
+
+impl RemoteApp {
+    fn render(&mut self, ctx: &Context) {
         if let Some(work) = &self.work {
             match work.try_recv() {
                 Ok(outcome) => {
@@ -1238,17 +1244,25 @@ impl eframe::App for RemoteApp {
             }
         }
         CentralPanel::default().show(ctx, |ui| {
-            ui.set_max_width(540.);
-            ui.heading("Connect to ShopLedger Server");
-            ui.label("Remote access pilot: company overview, payments, supplier bills, and backup downloads.");
-            ui.add_space(12.);
-            if self.work.is_some() {
-                ui.spinner();
+            let connected = self.connection.is_some();
+            ui.horizontal_wrapped(|ui| {
+                ui.heading(if connected { "Remote workspace" } else { "Connect to ShopLedger Server" });
+                if self.work.is_some() {
+                    ui.spinner();
+                    ui.label("Working...");
+                }
+            });
+            if !self.error.is_empty() {
+                ui.colored_label(ui.visuals().error_fg_color, &self.error);
+            } else if !self.backup_notice.is_empty() {
+                ui.label(egui::RichText::new(&self.backup_notice).strong());
             }
+            ui.separator();
+            egui::ScrollArea::vertical().id_salt("remote_workspace_scroll").auto_shrink([false, false]).show(ui, |ui| {
             if let Some(connection) = &self.connection {
                 ui.label(format!("Signed in to {}", connection.profile.server));
                 let (refresh, disconnect) = ui
-                    .horizontal(|ui| {
+                    .horizontal_wrapped(|ui| {
                         (
                             ui.add_enabled(
                                 self.work.is_none(),
@@ -1356,7 +1370,6 @@ impl eframe::App for RemoteApp {
                         self.post_document(ctx, "v1/company/customers".into(), request, "Customer and vehicle saved. Select them on the invoice or estimate.", ResetForm::Customer);
                     } else if let Some(request) = request { self.send_invoice(ctx, request); }
                 }
-                if !self.backup_notice.is_empty() { ui.label(&self.backup_notice); }
                 let mut submit = None;
                 let mut cancel = false;
                 if let Some(form) = &mut self.payment {
@@ -1453,7 +1466,7 @@ impl eframe::App for RemoteApp {
                             &overview.bills
                         };
                         if matches.is_empty() { ui.label("No matching supplier bills."); }
-                        egui::ScrollArea::both().id_salt("remote_bill_scroll").show(ui, |ui| {
+                        egui::ScrollArea::horizontal().id_salt("remote_bill_scroll").show(ui, |ui| {
                             egui::Grid::new("remote_bill_grid").striped(true).show(ui, |ui| {
                                 for heading in ["Bill", "Supplier", "Memo", "Date", "Due date", "Total", "Balance", "Status"] { ui.strong(heading); }
                                 ui.end_row();
@@ -1497,7 +1510,7 @@ impl eframe::App for RemoteApp {
                     if documents.is_empty() {
                         ui.label("There are no documents to show.");
                     }
-                    egui::ScrollArea::both().show(ui, |ui| {
+                     egui::ScrollArea::horizontal().id_salt("remote_document_scroll").show(ui, |ui| {
                         egui::Grid::new("remote_documents")
                             .striped(true)
                             .show(ui, |ui| {
@@ -1553,13 +1566,23 @@ impl eframe::App for RemoteApp {
                 if let Some((id, bill)) = open { self.open_record(ctx, id, bill); }
                 else if search_documents || search_bills { self.search_records(ctx, search_bills); }
             } else {
+                ui.set_max_width(460.);
                 ui.add_enabled_ui(self.work.is_none(), |ui| {
-                    ui.label("Device invitation (first connection only)");
-                    ui.add(
-                        TextEdit::singleline(&mut *self.invite)
-                            .password(true)
-                            .desired_width(420.),
-                    );
+                    if self.profile.is_some() {
+                        egui::CollapsingHeader::new("Pair with a different server or device invitation")
+                            .default_open(!self.invite.is_empty())
+                            .show(ui, |ui| {
+                                ui.add(TextEdit::singleline(&mut *self.invite).password(true)
+                                    .hint_text("Paste a new invitation").desired_width(ui.available_width()));
+                            });
+                        if !self.invite.is_empty() && ui.button("Use saved connection instead").clicked() {
+                            self.invite = Zeroizing::new(String::new());
+                        }
+                    } else {
+                        ui.label("Paste the invitation issued by your ShopLedger host.");
+                        ui.add(TextEdit::singleline(&mut *self.invite).password(true)
+                            .hint_text("Device invitation").desired_width(ui.available_width()));
+                    }
                     let parsed = (!self.invite.is_empty()).then(|| Invitation::parse(&self.invite));
                     let server = match parsed.as_ref() {
                         Some(Ok(invite)) => Some(invite.server.as_str()),
@@ -1575,15 +1598,15 @@ impl eframe::App for RemoteApp {
                     ui.label("Remote username");
                     ui.text_edit_singleline(&mut self.username);
                     ui.label("Remote password");
-                    ui.add(TextEdit::singleline(&mut *self.password).password(true));
+                    let password_field = ui.add(TextEdit::singleline(&mut *self.password).password(true));
+                    let ready = self.work.is_none() && server.is_some()
+                        && !self.username.trim().is_empty() && !self.password.is_empty();
                     if ui
                         .add_enabled(
-                            server.is_some()
-                                && !self.username.trim().is_empty()
-                                && !self.password.is_empty(),
+                            ready,
                             egui::Button::new("Connect"),
                         )
-                        .clicked()
+                        .clicked() || (ready && password_field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     {
                         let invite = parsed.and_then(Result::ok);
                         let mut profile = match &invite {
@@ -1603,9 +1626,7 @@ impl eframe::App for RemoteApp {
                     }
                 });
             }
-            if !self.error.is_empty() {
-                ui.label(&self.error);
-            }
+            });
         });
         if self.report_open {
             let mut open = true;
@@ -2028,7 +2049,9 @@ pub fn launch() -> eframe::Result<()> {
     eframe::run_native(
         "ShopLedger Remote",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size([610., 410.]),
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1000., 680.])
+                .with_min_inner_size([380., 300.]),
             ..Default::default()
         },
         Box::new(|cc| {
@@ -2049,6 +2072,66 @@ pub fn launch() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_remote_workspace_keeps_feedback_above_the_document_list() {
+        let ctx = Context::default();
+        let profile = Profile {
+            server: "https://books.example.com/".into(),
+            id: "ab".repeat(16),
+            username: "owner".into(),
+        };
+        let mut app = RemoteApp {
+            connection: Some(Connection {
+                profile,
+                token: Zeroizing::new(String::new()),
+            }),
+            overview: Some(CompanyOverview {
+                name: "Sample shop".into(),
+                documents: (1..=50)
+                    .map(|id| crate::remote_host::DocumentSummary {
+                        id,
+                        number: format!("INV-{id}"),
+                        date: "2026-12-11".into(),
+                        customer: "Sample customer".into(),
+                        status: "Posted".into(),
+                        total: 1000,
+                        due: Some(1000),
+                        payment_count: 0,
+                    })
+                    .collect(),
+                bills: Vec::new(),
+                allow_payments: true,
+                allow_backups: false,
+                bill_options: None,
+                invoice_options: None,
+            }),
+            error: "Sample connection error".into(),
+            ..Default::default()
+        };
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(380., 300.),
+                )),
+                ..Default::default()
+            },
+            |ctx| app.render(ctx),
+        );
+        let y = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == label => Some(text.pos.y),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing label: {label}"))
+        };
+        assert!(y("Remote workspace") < y("Sample connection error"));
+        assert!(y("Sample connection error") < y("Recent invoices and estimates"));
+    }
 
     #[test]
     fn desktop_sign_in_reads_company_over_verified_loopback_https() {

@@ -1037,7 +1037,7 @@ impl ShopApp {
         let interest = self.d.interest_due(i.id);
         if interest > 0 {
             ui.colored_label(
-                ORANGE,
+                orange_color(),
                 format!("Linked interest outstanding: {}", money(interest)),
             );
         }
@@ -1499,7 +1499,7 @@ impl ShopApp {
             }
         });
         if !self.work.printers.issue.is_empty() {
-            ui.colored_label(ORANGE, &self.work.printers.issue);
+            ui.colored_label(orange_color(), &self.work.printers.issue);
         }
         ui.separator();
         muted(
@@ -1626,7 +1626,7 @@ impl ShopApp {
                 }
             });
         if !date_valid(&self.from) || !date_valid(&self.to) || self.from > self.to {
-            ui.colored_label(ORANGE, "Choose valid report dates");
+            ui.colored_label(orange_color(), "Choose valid report dates");
             return;
         }
         let rows = self
@@ -1792,7 +1792,7 @@ impl ShopApp {
         let mut remove = None;
         for (k, l) in self.work.purchase_lines.iter_mut().enumerate() {
             ui.push_id(k, |ui| {
-                card().fill(BG).show(ui, |ui| {
+                card().fill(bg_color()).show(ui, |ui| {
                     ui.add(
                         TextEdit::singleline(&mut l.description)
                             .hint_text("Purchase description / part")
@@ -2091,7 +2091,7 @@ impl ShopApp {
                         .d
                         .payment_terms(v.payment_terms_id.or(self.d.ops.default_vendor_terms_id))
                     {
-                        ui.label(RichText::new(format!("Terms: {}", terms.name)).color(MUTED));
+                        ui.label(RichText::new(format!("Terms: {}", terms.name)).color(muted_color()));
                     }
                     if ui.button("Edit").clicked() {
                         self.work.vendor = v.clone();
@@ -2324,7 +2324,7 @@ impl ShopApp {
                         .unwrap_or(false);
                     if warn {
                         ui.colored_label(
-                            ORANGE,
+                            orange_color(),
                             format!("Renewal {} — review the amount before renewing", r.renewal),
                         );
                     } else {
@@ -2807,7 +2807,7 @@ impl ShopApp {
         if ui
             .add_enabled(
                 selection_is_valid,
-                Button::new("Match selected entry").fill(GREEN),
+                Button::new(RichText::new("Match selected entry").color(on_primary(accent_fill())).strong()).fill(accent_fill()),
             )
             .clicked()
         {
@@ -3163,7 +3163,7 @@ impl ShopApp {
         });
         ui.add_space(12.);
         if !date_valid(&self.from) || !date_valid(&self.to) || self.from > self.to {
-            ui.colored_label(ORANGE, "Choose valid report dates");
+            ui.colored_label(orange_color(), "Choose valid report dates");
             return true;
         }
         match self.work.extra_report {
@@ -3406,7 +3406,7 @@ impl ShopApp {
             muted(ui, "Regular method · sales tax when invoiced · eligible purchase ITCs · CAD");
             if unclassified > 0 {
                 ui.colored_label(
-                    ORANGE,
+                    orange_color(),
                     format!(
                         "{unclassified} manual HST posting(s) need classification; they are excluded from source-journal totals."
                     ),
@@ -3761,10 +3761,10 @@ impl ShopApp {
                         .strong(),
                     );
                     for row_error in &result.row_errors {
-                        ui.colored_label(ORANGE, row_error);
+                        ui.colored_label(orange_color(), row_error);
                     }
                     for warning in result.warnings.iter().take(20) {
-                        ui.colored_label(ORANGE, warning);
+                        ui.colored_label(orange_color(), warning);
                     }
                     ui.checkbox(
                         &mut self.work.confirmed_import,
@@ -3773,7 +3773,7 @@ impl ShopApp {
                     if ui
                         .add_enabled(
                             self.work.confirmed_import && result.row_errors.is_empty(),
-                            Button::new("Commit this import").fill(GREEN),
+                            Button::new(RichText::new("Commit this import").color(on_primary(accent_fill())).strong()).fill(accent_fill()),
                         )
                         .clicked()
                     {
@@ -4390,8 +4390,8 @@ impl ShopApp {
                 for (index, (name, account, (change, balance))) in rows.into_iter().enumerate() {
                     let group = account.map_or(5, |account| chart_account_group(account).0);
                     if section != Some(group) {
-                        chart_table_row(ui, &[widths.iter().sum()], &[], Some(CHART_SECTION_FILL), |_, ui| {
-                            ui.label(RichText::new(CHART_SECTIONS[group]).strong().color(INK));
+                        chart_table_row(ui, &[widths.iter().sum()], &[], Some(chart_section_fill()), |_, ui| {
+                            ui.label(RichText::new(CHART_SECTIONS[group]).strong().color(ink()));
                         });
                         section = Some(group);
                     }
@@ -4652,7 +4652,7 @@ impl ShopApp {
                         chart_fill_width(ui, &mut widths, 1);
                         chart_table_header(ui, &widths, ["Split", "Account", "Debit", "Credit"], &[2, 3]);
                         for (i, (name, amount)) in entry.splits.iter().enumerate() {
-                            let fill = if i == split { Some(CHART_SECTION_FILL) } else { chart_stripe(i) };
+                            let fill = if i == split { Some(chart_section_fill()) } else { chart_stripe(i) };
                             chart_table_row(ui, &widths, &[2, 3], fill, |col, ui| match col {
                                 0 => {
                                     if ui.selectable_label(i == split, (i + 1).to_string()).clicked() {
@@ -4872,7 +4872,7 @@ impl ShopApp {
                         ui.label(&self.work.busy);
                     }
                     if !self.error.is_empty() {
-                        ui.colored_label(Color32::from_rgb(175, 65, 42), &self.error);
+                        ui.colored_label(error_color(), &self.error);
                     }
                     if !self.notice.is_empty() {
                         muted(ui, &self.notice);
@@ -4911,7 +4911,7 @@ impl ShopApp {
             ui.label(&self.work.busy);
         }
         if !self.error.is_empty() {
-            ui.colored_label(Color32::from_rgb(175, 65, 42), &self.error);
+            ui.colored_label(error_color(), &self.error);
         }
         if !self.notice.is_empty() {
             muted(ui, &self.notice);
@@ -4926,10 +4926,10 @@ const CHART_SECTIONS: [&str; 6] = [
     "Other expenses",
     "Unclassified",
 ];
-const CHART_SECTION_FILL: Color32 = Color32::from_rgb(229, 239, 233);
+fn chart_section_fill() -> Color32 { pale_color() }
 
 fn chart_stripe(index: usize) -> Option<Color32> {
-    (index % 2 == 0).then_some(Color32::from_rgb(246, 249, 247))
+    (index % 2 == 0).then_some(bg_color())
 }
 
 fn chart_fill_width(ui: &Ui, widths: &mut [f32], flex: usize) {
@@ -4968,8 +4968,8 @@ fn chart_table_row(
 }
 
 fn chart_table_header<const N: usize>(ui: &mut Ui, widths: &[f32; N], labels: [&str; N], right: &[usize]) {
-    chart_table_row(ui, widths, right, Some(BORDER), |col, ui| {
-        ui.add(Label::new(RichText::new(labels[col]).color(INK).size(12.).strong()).truncate());
+    chart_table_row(ui, widths, right, Some(border_color()), |col, ui| {
+        ui.add(Label::new(RichText::new(labels[col]).color(ink()).size(12.).strong()).truncate());
     });
 }
 
@@ -4978,7 +4978,7 @@ fn chart_table_text(ui: &mut Ui, value: &str) {
 }
 
 fn chart_table_link(ui: &mut Ui, text: impl Into<RichText>) -> Response {
-    ui.add(Label::new(text.into().color(GREEN).size(13.).underline()).truncate().sense(Sense::click()))
+    ui.add(Label::new(text.into().color(accent()).size(13.).underline()).truncate().sense(Sense::click()))
         .on_hover_cursor(CursorIcon::PointingHand)
 }
 
