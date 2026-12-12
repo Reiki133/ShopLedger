@@ -618,6 +618,13 @@ pub fn encrypt_backup(
     if password.len() < 8 {
         return Err("Use a backup password of at least 8 characters".into());
     }
+    let staged = if decrypt {
+        let folder = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        Some(tempfile::tempdir_in(folder).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    let output = staged.as_ref().map_or_else(|| dest.to_owned(), |dir| dir.path().join("restore.sqlite"));
     let mut c = Command::new("openssl");
     c.args(["enc", "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-salt"]);
     if decrypt {
@@ -627,12 +634,18 @@ pub fn encrypt_backup(
         .arg("-in")
         .arg(source)
         .arg("-out")
-        .arg(dest)
+        .arg(&output)
         .args(["-pass", "env:SHOPLEDGER_ENCRYPTION_SECRET"])
         .env("SHOPLEDGER_ENCRYPTION_SECRET", password)
         .output()
         .map_err(|e| format!("Backup encryption is unavailable: {e}"))?;
     if o.status.success() {
+        if decrypt {
+            // CBC padding alone does not establish that the password or backup is correct.
+            crate::data::Store::read_backup(&output)
+                .map_err(|_| "Decrypted file is not a valid ShopLedger backup. Check the password and file.")?;
+            std::fs::rename(&output, dest).map_err(|e| e.to_string())?;
+        }
         Ok(())
     } else {
         Err("Backup encryption/decryption failed. Check the password and file.".into())

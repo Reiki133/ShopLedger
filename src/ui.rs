@@ -5,7 +5,7 @@ use chrono::{Datelike, Local, NaiveDate};
 use eframe::egui::*;
 use operations_ui::WorkState;
 #[path = "reporting_ui.rs"]
-mod reporting_ui;
+pub(crate) mod reporting_ui;
 use reporting_ui::{margin_text, Matrix, Period};
 #[path = "invoice_ui.rs"]
 mod invoice_ui;
@@ -2007,6 +2007,13 @@ impl ShopApp {
             "",
         );
         self.branding_entry(ui);
+        if ui.button("Connect to ShopLedger Server").clicked() {
+            if let Err(error) = std::env::current_exe().and_then(|exe| {
+                std::process::Command::new(exe).arg("--remote").spawn()
+            }) {
+                self.error = format!("Could not open remote sign-in: {error}");
+            }
+        }
         card().show(ui,|ui|{ui.label(RichText::new("Business information").size(18.).strong());field(ui,"Shop name",&mut self.settings.shop);field(ui,"Address",&mut self.settings.address);field(ui,"Phone",&mut self.settings.phone);field(ui,"Email",&mut self.settings.email);field(ui,"HST registration number",&mut self.settings.hst_number);ui.add_space(8.);ui.label(RichText::new(format!("Ontario HST · {:.2}% current rate (regular method)",self.d.tax_rate(&today()) as f64/100.)).strong());muted(ui,"The tax rate is stored on each invoice. Effective-dated rates are managed below and frozen on posted invoices.");ui.add_space(12.);ui.label("Lawyer-reviewed footer wording (prints verbatim)");ui.add(TextEdit::multiline(&mut self.settings.legal).desired_rows(4).desired_width(f32::INFINITY));ui.add_space(10.);field(ui,"Soft lock through (YYYY-MM-DD, or blank)",&mut self.settings.lock_date);if primary(ui,"Save settings").clicked(){if !self.settings.lock_date.is_empty()&&!date_valid(&self.settings.lock_date){self.error="Enter a valid lock date".into()}else{let s=self.settings.clone();self.commit(|d|{d.settings=s;d.log("Business settings updated");Ok(())});}}});
         ui.add_space(18.);
         card().show(ui, |ui| {

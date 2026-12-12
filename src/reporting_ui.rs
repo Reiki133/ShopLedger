@@ -246,6 +246,55 @@ const ROWS: &[Row] = &[
     Row::Margin("Net margin", Profit::net_margin),
 ];
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct ProfitSummary {
+    pub(crate) from: String,
+    pub(crate) to: String,
+    pub(crate) previous: Option<(String, String)>,
+    pub(crate) rows: Vec<ProfitSummaryRow>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct ProfitSummaryRow {
+    pub(crate) label: String,
+    pub(crate) selected: String,
+    pub(crate) previous: Option<String>,
+}
+
+pub(crate) fn profit_summary(data: &Data, from: &str, to: &str) -> ProfitSummary {
+    let selected = Period::new("Selected period", from, to);
+    let mut periods = vec![selected.clone()];
+    periods.extend(selected.comparison(0));
+    let matrix = Matrix::new(data, &periods, false);
+    let rows = ROWS
+        .iter()
+        .map(|row| {
+            let value = |profit: Profit| match row {
+                Row::Section(section) => money(profit.section(*section)),
+                Row::Money(_, get) => money(get(profit)),
+                Row::Margin(_, get) => margin_text(get(profit)),
+            };
+            let label = match row {
+                Row::Section(section) => section_label(*section),
+                Row::Money(label, _) | Row::Margin(label, _) => *label,
+            };
+            ProfitSummaryRow {
+                label: label.into(),
+                selected: value(matrix.totals[0]),
+                previous: matrix.totals.get(1).copied().map(value),
+            }
+        })
+        .collect();
+    ProfitSummary {
+        from: from.into(),
+        to: to.into(),
+        previous: periods
+            .get(1)
+            .map(|period| (period.from.clone(), period.to.clone())),
+        rows,
+    }
+}
+
 fn section_label(section: Section) -> &'static str {
     match section {
         Section::Sales => "Operating revenue",
@@ -765,11 +814,9 @@ mod tests {
             y(&|label| label.contains(&description)).bottom()
                 <= y(&|label| label == "Next row").top()
         );
-        assert!(
-            ["POSTED ACCOUNT", "DEBIT", "CREDIT"]
-                .iter()
-                .all(|label| !labels.contains(label))
-        );
+        assert!(["POSTED ACCOUNT", "DEBIT", "CREDIT"]
+            .iter()
+            .all(|label| !labels.contains(label)));
     }
 
     #[test]

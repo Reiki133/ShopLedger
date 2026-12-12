@@ -790,6 +790,14 @@ unsafe extern "C" {
         err: *mut *mut c_char,
     ) -> i32;
     fn sqlite3_errmsg(db: *mut c_void) -> *const c_char;
+    fn sqlite3_backup_init(
+        dest: *mut c_void,
+        dest_name: *const c_char,
+        source: *mut c_void,
+        source_name: *const c_char,
+    ) -> *mut c_void;
+    fn sqlite3_backup_step(backup: *mut c_void, pages: i32) -> i32;
+    fn sqlite3_backup_finish(backup: *mut c_void) -> i32;
 }
 pub struct Store {
     db: *mut c_void,
@@ -863,7 +871,7 @@ impl Store {
         }
         Ok(out)
     }
-    pub fn read_backup(path: &Path) -> Result<Data, String> {
+    pub(crate) fn open_readonly(path: &Path) -> Result<Self, String> {
         let c = CString::new(path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
         let mut db = ptr::null_mut();
         if unsafe { sqlite3_open_v2(c.as_ptr(), &mut db, 1, ptr::null()) } != 0 {
@@ -874,12 +882,15 @@ impl Store {
             }
             return Err("Cannot read that backup as a SQLite company file".into());
         }
-        let s = Self {
+        Ok(Self {
             db,
             path: path.into(),
             revision: Cell::new(0),
             readonly: true,
-        };
+        })
+    }
+    pub fn read_backup(path: &Path) -> Result<Data, String> {
+        let s = Self::open_readonly(path)?;
         let mut d = s.load()?.ok_or("Backup has no company records")?;
         d.validate()?;
         d.normalize();
@@ -981,27 +992,150 @@ impl Store {
         self.backup_in(&folder)
     }
     pub fn backup_in(&self, folder: &Path) -> Result<PathBuf, String> {
+        self.backup_impl(folder, None)
+    }
+
+    pub(crate) fn checked_backup_in(
+        &self,
+        folder: &Path,
+        verify: fn(&Path, &Path) -> Result<(), String>,
+    ) -> Result<PathBuf, String> {
+        self.backup_impl(folder, Some(verify))
+    }
+
+    fn backup_impl(
+        &self,
+        folder: &Path,
+        verify: Option<fn(&Path, &Path) -> Result<(), String>>,
+    ) -> Result<PathBuf, String> {
         std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
         let p = folder.join(format!(
             "shopledger-{}.sqlite",
             Local::now().format("%Y-%m-%d-%H%M%S-%f")
         ));
-        std::fs::copy(&self.path, &p).map_err(|e| e.to_string())?;
+        let staging = p.with_extension("pending");
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&staging).map_err(|e| e.to_string())?;
+        let staged_db = staging.join("books.sqlite");
         let receipts = self.path.parent().unwrap().join("receipts");
-        if receipts.is_dir() {
-            let target = p.with_extension("receipts");
-            std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-            for e in std::fs::read_dir(receipts).map_err(|e| e.to_string())? {
-                let e = e.map_err(|e| e.to_string())?;
-                if e.path().is_file() {
-                    std::fs::copy(e.path(), target.join(e.file_name()))
+        let target = staging.join("receipts");
+        let mut published_receipts = false;
+        let mut published_db = false;
+        let result = (|| {
+            self.snapshot_database(&staged_db)?;
+            if receipts.is_dir() {
+                builder.create(&target).map_err(|e| e.to_string())?;
+                for entry in std::fs::read_dir(&receipts).map_err(|e| e.to_string())? {
+                    let entry = entry.map_err(|e| e.to_string())?;
+                    if entry.file_type().map_err(|e| e.to_string())?.is_file() {
+                        let copy = target.join(entry.file_name());
+                        std::fs::copy(entry.path(), &copy)
+                            .map_err(|e| e.to_string())?;
+                        if verify.is_some() {
+                            sync_backup_file(&copy)?;
+                        }
+                    }
+                }
+            }
+            if let Some(verify) = verify {
+                verify(&staged_db, &target)?;
+                sync_backup_file(&staged_db)?;
+                #[cfg(unix)]
+                if target.is_dir() {
+                    std::fs::File::open(&target)
+                        .and_then(|dir| dir.sync_all())
                         .map_err(|e| e.to_string())?;
                 }
             }
+            if target.is_dir() {
+                std::fs::rename(&target, p.with_extension("receipts")).map_err(|e| e.to_string())?;
+                published_receipts = true;
+            }
+            // Publish the database last so the restore screen never sees an unfinished copy.
+            std::fs::rename(&staged_db, &p).map_err(|e| e.to_string())?;
+            published_db = true;
+            #[cfg(unix)]
+            if verify.is_some() {
+                std::fs::File::open(folder)
+                    .and_then(|dir| dir.sync_all())
+                    .map_err(|e| e.to_string())?;
+                if let Some(parent) = folder.parent() {
+                    std::fs::File::open(parent)
+                        .and_then(|dir| dir.sync_all())
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(p.clone())
+        })();
+        if result.is_err() {
+            if published_db {
+                let _ = std::fs::remove_file(&p);
+            }
+            if published_receipts {
+                let _ = std::fs::remove_dir_all(p.with_extension("receipts"));
+            }
         }
-        Ok(p)
+        let _ = std::fs::remove_dir_all(staging);
+        result
+    }
+
+    fn snapshot_database(&self, path: &Path) -> Result<(), String> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path).map_err(|e| e.to_string())?;
+        let path_c = CString::new(path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+        let mut db = ptr::null_mut();
+        if unsafe { sqlite3_open_v2(path_c.as_ptr(), &mut db, 2, ptr::null()) } != 0 {
+            if !db.is_null() {
+                unsafe { sqlite3_close(db) };
+            }
+            return Err("Could not open the backup database".into());
+        }
+        let dest = Self {
+            db,
+            path: path.into(),
+            revision: Cell::new(0),
+            readonly: false,
+        };
+        let backup =
+            unsafe { sqlite3_backup_init(dest.db, c"main".as_ptr(), self.db, c"main".as_ptr()) };
+        if backup.is_null() {
+            return Err("Could not initialize the SQLite snapshot".into());
+        }
+        let status = unsafe { sqlite3_backup_step(backup, -1) };
+        let finish = unsafe { sqlite3_backup_finish(backup) };
+        const SQLITE_DONE: i32 = 101;
+        if status != SQLITE_DONE || finish != 0 {
+            return Err(format!(
+                "Could not snapshot the company database (SQLite {status}/{finish})"
+            ));
+        }
+        // A standalone restore file must not depend on a WAL sidecar.
+        if dest.query("PRAGMA journal_mode=DELETE")? != "delete" {
+            return Err("Could not make the backup database standalone".into());
+        }
+        Ok(())
     }
 }
+fn sync_backup_file(path: &Path) -> Result<(), String> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(cfg!(windows))
+        .open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| error.to_string())
+}
+
 impl Drop for Store {
     fn drop(&mut self) {
         unsafe {
@@ -1458,6 +1592,36 @@ mod tests {
         assert_eq!(d.account("HST payable", "0000", "9999"), 0);
         assert_eq!(d.hst_activity("0000", "9999"), (1300, 0, 1));
     }
+    #[test]
+    fn backup_contains_committed_data_from_uncheckpointed_wal() {
+        let dir = std::env::temp_dir().join(format!(
+            "shopledger-wal-test-{}-{}",
+            std::process::id(),
+            Local::now().timestamp_nanos_opt().unwrap()
+        ));
+        let path = dir.join("live.sqlite");
+        let store = Store::open(path.clone()).unwrap();
+        let mut data = books();
+        data.settings.shop = "Before WAL".into();
+        store.save(&data).unwrap();
+        assert_eq!(store.query("PRAGMA journal_mode=WAL").unwrap(), "wal");
+        store.exec("PRAGMA wal_autocheckpoint=0").unwrap();
+        data.settings.shop = "Committed in WAL".into();
+        store.save(&data).unwrap();
+        assert!(dir.join("live.sqlite-wal").metadata().unwrap().len() > 0);
+
+        let backup_dir = dir.join("selected destination");
+        let backup = store.backup_in(&backup_dir).unwrap();
+        assert_eq!(
+            Store::read_backup(&backup).unwrap().settings.shop,
+            "Committed in WAL"
+        );
+        assert_eq!(std::fs::read_dir(&backup_dir).unwrap().count(), 1);
+
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn sqlite_backup_exports_and_unicode_pdf_roundtrip() {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-output");

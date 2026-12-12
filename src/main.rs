@@ -5,6 +5,10 @@ mod import;
 mod ops;
 mod pdf;
 mod records;
+mod remote_backup;
+mod remote_client;
+mod remote_invites;
+mod remote_host;
 mod runtime;
 #[cfg(test)]
 mod scenarios;
@@ -12,6 +16,30 @@ mod ui;
 use eframe::egui;
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "remote-backup-unpack") {
+        if let Err(error) = remote_backup::run(&args[2..]) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if args.get(1).is_some_and(|arg| arg == "--remote") {
+        return remote_client::launch();
+    }
+    if args.get(1).is_some_and(|arg| arg == "remote-host") {
+        if let Err(error) = remote_host::run(&args[2..]) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if args.get(1).is_some_and(|arg| arg == "remote-invite") {
+        if let Err(error) = remote_invites::run(&args[2..]) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let screenshot = args
         .iter()
         .position(|a| a == "--screenshot")

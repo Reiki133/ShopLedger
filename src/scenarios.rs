@@ -629,7 +629,7 @@ fn encrypted_backup_roundtrips_and_rejects_wrong_password() {
     let input = dir.join("sample.sqlite");
     let encrypted = dir.join("sample.enc");
     let restored = dir.join("restored.sqlite");
-    std::fs::write(&input, b"sample business backup for encryption test").unwrap();
+    Store::open(input.clone()).unwrap().save(&Data::default()).unwrap();
     encrypt_backup(&input, &encrypted, "correct-test-password", false).unwrap();
     assert_ne!(
         std::fs::read(&input).unwrap(),
@@ -641,6 +641,12 @@ fn encrypted_backup_roundtrips_and_rejects_wrong_password() {
         std::fs::read(restored).unwrap()
     );
     assert!(encrypt_backup(&encrypted, &dir.join("wrong"), "wrong-test-password", true).is_err());
+    assert!(!dir.join("wrong").exists());
+    let invalid = dir.join("invalid.sqlite");
+    std::fs::write(&invalid, b"not a company database").unwrap();
+    encrypt_backup(&invalid, &encrypted, "correct-test-password", false).unwrap();
+    assert!(encrypt_backup(&encrypted, &dir.join("invalid-restored"), "correct-test-password", true).is_err());
+    assert!(!dir.join("invalid-restored").exists());
 }
 #[test]
 fn csv_quotes_newlines_and_migration_keep_original_memos() {
