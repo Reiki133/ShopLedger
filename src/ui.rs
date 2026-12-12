@@ -421,15 +421,44 @@ impl ShopApp {
             .unwrap_or(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("exports"))
     }
     fn export(&mut self) {
-        self.error.clear();
-        match export(&self.d, &self.output()) {
+        let Some(dir) = self.choose_export_folder("Choose where to export records", "records") else {
+            return;
+        };
+        match export(&self.d, &dir) {
             Ok(()) => {
                 self.notice = format!(
                     "Exported CSV files and complete data to {}",
-                    self.output().display()
+                    dir.display()
                 )
             }
             Err(e) => self.error = e,
+        }
+    }
+    fn choose_export_folder(&mut self, title: &str, prefix: &str) -> Option<PathBuf> {
+        match runtime::folder_picker(title) {
+            Ok(Some(folder)) => {
+                self.error.clear();
+                Some(folder.join(format!("shopledger-{prefix}-{}", Local::now().format("%Y-%m-%d-%H%M%S-%f"))))
+            }
+            Ok(None) => None,
+            Err(error) => { self.error = error; None }
+        }
+    }
+    fn save_local_backup(&mut self) {
+        let Some(store) = &self.store else {
+            self.error = "Database unavailable for backup".into();
+            return;
+        };
+        match runtime::folder_picker("Choose where to save the backup") {
+            Ok(Some(folder)) => match store.backup_in(&folder) {
+                Ok(path) => {
+                    self.error.clear();
+                    self.notice = format!("Backup saved: {}", path.display());
+                }
+                Err(error) => self.error = error,
+            },
+            Ok(None) => {}
+            Err(error) => self.error = error,
         }
     }
     fn export_reports(&mut self) {
@@ -437,11 +466,15 @@ impl ShopApp {
             self.error = "Choose valid report dates first".into();
             return;
         }
-        self.export();
-        if !self.error.is_empty() {
+        let Some(dir) = self.choose_export_folder("Choose where to export reports", "reports") else {
             return;
+        };
+        match self.export_reports_to(&dir) {
+            Ok(()) => self.notice = format!("Report CSVs and full records exported to {}", dir.display()),
+            Err(error) => self.error = error,
         }
-        let result = (|| -> Result<(), String> {
+    }
+    fn export_reports_to(&self, dir: &std::path::Path) -> Result<(), String> {
             let r = self.d.tax_summary(&self.from, &self.to);
             let (_, _, manual) = self.d.hst_activity(&self.from, &self.to);
             let instalments = cents(&self.work.instalments)?;
@@ -474,22 +507,13 @@ impl ShopApp {
                     self.from, self.to
                 ));
             }
-            std::fs::write(self.output().join("hst-working-paper.csv"), rows)
+            export(&self.d, dir)?;
+            std::fs::write(dir.join("hst-working-paper.csv"), rows)
                 .map_err(|e| e.to_string())?;
             let text = self.monthly_kpis_csv();
-            std::fs::write(self.output().join("monthly-kpis.csv"), text)
+            std::fs::write(dir.join("monthly-kpis.csv"), text)
                 .map_err(|e| e.to_string())?;
             Ok(())
-        })();
-        match result {
-            Ok(()) => {
-                self.notice = format!(
-                    "Report CSVs and full records exported to {}",
-                    self.output().display()
-                )
-            }
-            Err(e) => self.error = e,
-        }
     }
     fn view_invoice(&mut self, id: u64) {
         self.workspace_tab = 0;
@@ -1985,7 +2009,20 @@ impl ShopApp {
         self.branding_entry(ui);
         card().show(ui,|ui|{ui.label(RichText::new("Business information").size(18.).strong());field(ui,"Shop name",&mut self.settings.shop);field(ui,"Address",&mut self.settings.address);field(ui,"Phone",&mut self.settings.phone);field(ui,"Email",&mut self.settings.email);field(ui,"HST registration number",&mut self.settings.hst_number);ui.add_space(8.);ui.label(RichText::new(format!("Ontario HST · {:.2}% current rate (regular method)",self.d.tax_rate(&today()) as f64/100.)).strong());muted(ui,"The tax rate is stored on each invoice. Effective-dated rates are managed below and frozen on posted invoices.");ui.add_space(12.);ui.label("Lawyer-reviewed footer wording (prints verbatim)");ui.add(TextEdit::multiline(&mut self.settings.legal).desired_rows(4).desired_width(f32::INFINITY));ui.add_space(10.);field(ui,"Soft lock through (YYYY-MM-DD, or blank)",&mut self.settings.lock_date);if primary(ui,"Save settings").clicked(){if !self.settings.lock_date.is_empty()&&!date_valid(&self.settings.lock_date){self.error="Enter a valid lock date".into()}else{let s=self.settings.clone();self.commit(|d|{d.settings=s;d.log("Business settings updated");Ok(())});}}});
         ui.add_space(18.);
-        card().show(ui,|ui|{ui.label(RichText::new("Backups & exports").size(18.).strong());muted(ui,"A dated local backup is created when an existing business file opens. Back up to a second device regularly.");ui.add_space(10.);ui.horizontal(|ui|{if ui.button("Create backup now").clicked(){if let Some(s)=&self.store{match s.backup(){Ok(p)=>self.notice=format!("Backup saved: {}",p.display()),Err(e)=>self.error=e}}}if ui.button("Export all records").clicked(){self.export()}if ui.button("Create / open another company").clicked(){self.dialog="companies".into()}});if let Some(s)=&self.store{muted(ui,&format!("Business file: {}",s.path.display()));}muted(ui,"Exports include CSV tables plus a complete JSON copy. Encrypted backups, restore, and Gmail delivery are available in Daily operations.");});
+        card().show(ui, |ui| {
+            ui.label(RichText::new("Backups & exports").size(18.).strong());
+            muted(ui, "A dated local backup is created when an existing business file opens. Back up to a second device regularly.");
+            ui.add_space(10.);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Create backup now").clicked() { self.save_local_backup(); }
+                if ui.button("Export all records").clicked() { self.export(); }
+                if ui.button("Create / open another company").clicked() { self.dialog = "companies".into(); }
+            });
+            if let Some(store) = &self.store {
+                muted(ui, &format!("Business file: {}", store.path.display()));
+            }
+            muted(ui, "Exports include CSV tables plus a complete JSON copy. Encrypted backups, restore, and Gmail delivery are available in Daily operations.");
+        });
         ui.add_space(18.);
         card().show(ui,|ui|{ui.label(RichText::new("Operational workspace").size(18.).strong());ui.label("Available: customers, linked vehicles, invoice and estimate entry, packages, hidden hours, payments, bills, separate journals, Ontario HST working paper, KPI dashboard, price history, PDF invoices, audit log, local backups, and exports.");ui.add_space(8.);ui.label("Use Daily operations for credits, deposits, suppliers, renewals, assets, interest, imports, recovery and company files. Configure your printer and Gmail credentials before using those services. HST return snapshots support review and record keeping; filing is through CRA.");});
     }

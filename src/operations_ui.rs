@@ -3223,7 +3223,13 @@ impl ShopApp {
                 true
             }
             6 => {
-                card().show(ui,|ui|{ui.label(RichText::new("Year-end accountant package").size(22.).strong());ui.label("Creates detailed CSV records, a complete JSON export, trial balance, and a PDF summary of profit, HST, and cash movements for the selected period.");if primary(ui,"Create accountant package").clicked(){let dir=self.output().join(format!("accountant-{}-to-{}",self.from,self.to));match export_accountant(&self.d,&self.from,&self.to,&dir){Ok(path)=>{self.notice=format!("Accountant package saved: {}",dir.display());self.work.document=Some(path);self.work.document_title="Accountant summary".into();self.work.document_text=vec![];self.work.printers=printers();self.dialog="print".into()},Err(e)=>self.error=e}}});
+                card().show(ui, |ui| {
+                    ui.label(RichText::new("Year-end accountant package").size(22.).strong());
+                    ui.label("Creates detailed CSV records, a complete JSON export, trial balance, and a PDF summary of profit, HST, and cash movements for the selected period.");
+                    if primary(ui, "Create accountant package").clicked() {
+                        self.save_accountant_package(true);
+                    }
+                });
                 true
             }
             7 => {
@@ -3793,10 +3799,120 @@ impl ShopApp {
             }
         });
         ui.add_space(16.);
-        card().show(ui,|ui|{ui.label(RichText::new("Backup & recovery").size(21.).strong());ui.horizontal_wrapped(|ui|{if ui.button("Create local backup with receipts").clicked(){if let Some(s)=&self.store{match s.backup(){Ok(p)=>self.notice=format!("Backup and local receipts saved: {}",p.display()),Err(e)=>self.error=e}}}if ui.button("Export complete accountant package").clicked(){let dir=self.output().join("accountant-package");match export_accountant(&self.d,&self.from,&self.to,&dir){Ok(_)=>self.notice=format!("Accountant package saved: {}",dir.display()),Err(e)=>self.error=e}}});ui.label("Backup encryption password (not stored in the company database)");ui.add(TextEdit::singleline(&mut self.work.backup_password).password(true).desired_width(360.));ui.horizontal(|ui|{if ui.button("Save backup password in keyring").clicked(){match keyring(&self.work.companies.active,"backup",Some(&self.work.backup_password)){Ok(_)=>self.notice="Backup password stored in the system keyring".into(),Err(e)=>self.error=e}}if ui.button("Create encrypted database backup").clicked(){if let Some(s)=&self.store{match s.backup().and_then(|p|{let dest=p.with_extension("sqlite.enc");encrypt_backup(&p,&dest,&self.work.backup_password,false)?;Ok(dest)}){Ok(p)=>self.notice=format!("Encrypted backup saved: {}",p.display()),Err(e)=>self.error=e}}}});field(ui,"Gmail sender",&mut self.d.ops.smtp_email);field(ui,"Monthly backup recipient",&mut self.d.ops.backup_recipient);ui.label("Google app password");ui.add(TextEdit::singleline(&mut self.work.smtp_password).password(true).desired_width(350.));if ui.button("Save Gmail app password in system keyring").clicked(){match keyring(&self.work.companies.active,"gmail",Some(&self.work.smtp_password)){Ok(_)=>self.notice="Gmail credential saved in the system keyring".into(),Err(e)=>self.error=e}}ui.add(DragValue::new(&mut self.d.ops.backup_day).range(1..=28).suffix(" day of each month"));ui.checkbox(&mut self.d.ops.backup_enabled,"Email an encrypted database backup monthly (requires saved keyring credentials)");ui.horizontal(|ui|{if ui.button("Save backup schedule").clicked(){let sender=self.d.ops.smtp_email.clone();let recipient=self.d.ops.backup_recipient.clone();let enabled=self.d.ops.backup_enabled;self.commit(|d|{if enabled&&(!sender.contains('@')||!recipient.contains('@')){return Err("Set sender and recipient before enabling monthly backup".into())}d.log("Monthly backup schedule updated");Ok(())});}if ui.button("Email encrypted backup now").clicked(){self.email_backup(None)}});ui.label("If the app is off on backup day, the backup runs the next time the company opens after that date. Receipt images remain in local backups, outside the emailed database.");ui.separator();field(ui,"Restore file (.sqlite or .enc)",&mut self.work.restore_path);if ui.button("Choose backup…").clicked(){match file_picker(false,"Choose a backup to restore"){Ok(Some(p))=>self.work.restore_path=p.to_string_lossy().into(),Ok(None)=>{},Err(e)=>self.error=e}}ui.checkbox(&mut self.work.restore_confirm,"Restore into a separate company file and keep my current company intact");if ui.add_enabled(self.work.restore_confirm,Button::new("Validate backup & restore as another company")).clicked(){self.restore_company();}});
+        card().show(ui, |ui| {
+            ui.heading("Backup & recovery");
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Create local backup with receipts").clicked() { self.save_local_backup(); }
+                if ui.button("Export complete accountant package").clicked() { self.save_accountant_package(false); }
+            });
+            ui.label("Backup encryption password (not stored in the company database)");
+            ui.add(TextEdit::singleline(&mut self.work.backup_password).password(true).desired_width(360.));
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Save backup password in keyring").clicked() {
+                    match keyring(&self.work.companies.active, "backup", Some(&self.work.backup_password)) {
+                        Ok(_) => self.notice = "Backup password stored in the system keyring".into(),
+                        Err(e) => self.error = e,
+                    }
+                }
+                if ui.button("Create encrypted database backup").clicked() { self.save_encrypted_backup(); }
+            });
+            field(ui, "Gmail sender", &mut self.d.ops.smtp_email);
+            field(ui, "Monthly backup recipient", &mut self.d.ops.backup_recipient);
+            ui.label("Google app password");
+            ui.add(TextEdit::singleline(&mut self.work.smtp_password).password(true).desired_width(350.));
+            if ui.button("Save Gmail app password in system keyring").clicked() {
+                match keyring(&self.work.companies.active, "gmail", Some(&self.work.smtp_password)) {
+                    Ok(_) => self.notice = "Gmail credential saved in the system keyring".into(),
+                    Err(e) => self.error = e,
+                }
+            }
+            ui.add(DragValue::new(&mut self.d.ops.backup_day).range(1..=28).suffix(" day of each month"));
+            ui.checkbox(&mut self.d.ops.backup_enabled, "Email an encrypted database backup monthly (requires saved keyring credentials)");
+            ui.horizontal(|ui| {
+                if ui.button("Save backup schedule").clicked() {
+                    let sender = self.d.ops.smtp_email.clone();
+                    let recipient = self.d.ops.backup_recipient.clone();
+                    let enabled = self.d.ops.backup_enabled;
+                    self.commit(|d| {
+                        if enabled && (!sender.contains('@') || !recipient.contains('@')) {
+                            return Err("Set sender and recipient before enabling monthly backup".into());
+                        }
+                        d.log("Monthly backup schedule updated");
+                        Ok(())
+                    });
+                }
+                if ui.button("Email encrypted backup now").clicked() { self.email_backup(None); }
+            });
+            ui.label("If the app is off on backup day, the backup runs the next time the company opens after that date. Receipt images remain in local backups, outside the emailed database.");
+            ui.separator();
+            field(ui, "Restore file (.sqlite or .enc)", &mut self.work.restore_path);
+            if ui.button("Choose backup…").clicked() {
+                match file_picker(false, "Choose a backup to restore") {
+                    Ok(Some(p)) => self.work.restore_path = p.to_string_lossy().into(),
+                    Ok(None) => {},
+                    Err(e) => self.error = e,
+                }
+            }
+            ui.checkbox(&mut self.work.restore_confirm, "Restore into a separate company file and keep my current company intact");
+            if ui.add_enabled(self.work.restore_confirm, Button::new("Validate backup & restore as another company")).clicked() {
+                self.restore_company();
+            }
+        });
         ui.add_space(16.);
         self.shared_access(ui);
     }
+    fn save_accountant_package(&mut self, preview: bool) {
+        if !date_valid(&self.from) || !date_valid(&self.to) || self.from > self.to {
+            self.error = "Choose valid report dates first".into();
+            return;
+        }
+        let Some(dir) = self.choose_export_folder("Choose where to save the accountant package", "accountant") else { return; };
+        match export_accountant(&self.d, &self.from, &self.to, &dir) {
+            Ok(path) => {
+                self.notice = format!("Accountant package saved: {}", dir.display());
+                if preview {
+                    self.work.document = Some(path);
+                    self.work.document_title = "Accountant summary".into();
+                    self.work.document_text.clear();
+                    self.work.printers = printers();
+                    self.dialog = "print".into();
+                }
+            }
+            Err(e) => self.error = e,
+        }
+    }
+
+    fn save_encrypted_backup(&mut self) {
+        let result = (|| -> Result<Option<PathBuf>, String> {
+            let store = self.store.as_ref().ok_or("Database unavailable for backup")?;
+            let secret = &self.work.backup_password;
+            if secret.len() < 8 {
+                return Err("Use a backup password of at least 8 characters".into());
+            }
+            let Some(mut dest) = file_picker(true, "Save encrypted database backup")? else { return Ok(None); };
+            if dest.extension() != Some(std::ffi::OsStr::new("enc")) {
+                let mut name = dest.into_os_string();
+                name.push(".enc");
+                dest = name.into();
+            }
+            let file = std::fs::File::create_new(&dest).map_err(|e| format!("Could not create a new backup at {}: {e}", dest.display()))?;
+            drop(file);
+            if let Err(e) = store.backup().and_then(|source| encrypt_backup(&source, &dest, secret, false)) {
+                let _ = std::fs::remove_file(&dest);
+                return Err(e);
+            }
+            Ok(Some(dest))
+        })();
+        match result {
+            Ok(Some(path)) => {
+                self.error.clear();
+                self.notice = format!("Encrypted backup saved: {}", path.display());
+            }
+            Ok(None) => {},
+            Err(e) => self.error = e,
+        }
+    }
+
     fn email_backup(&mut self, period: Option<String>) {
         self.error.clear();
         let Some(s) = &self.store else {
@@ -5528,9 +5644,10 @@ mod export_tests {
             .unwrap();
         app.from = "2027-01-01".into();
         app.to = "2027-01-31".into();
-        app.export_reports();
-        assert!(app.error.is_empty(), "{}", app.error);
-        let csv = std::fs::read_to_string(app.output().join("hst-working-paper.csv")).unwrap();
+        let dir = app.output().join("chosen-report-destination");
+        app.export_reports_to(&dir).unwrap();
+        assert!(dir.join("monthly-kpis.csv").is_file());
+        let csv = std::fs::read_to_string(dir.join("hst-working-paper.csv")).unwrap();
         assert!(csv.contains(",101,Sales and other revenue,10000"));
         assert!(csv.contains(",104,Adjustments added,200"));
         assert!(csv.contains(",109,Net before other credits,1500"));

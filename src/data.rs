@@ -978,7 +978,10 @@ impl Store {
     }
     pub fn backup(&self) -> Result<PathBuf, String> {
         let folder = self.path.parent().unwrap().join("backups");
-        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        self.backup_in(&folder)
+    }
+    pub fn backup_in(&self, folder: &Path) -> Result<PathBuf, String> {
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
         let p = folder.join(format!(
             "shopledger-{}.sqlite",
             Local::now().format("%Y-%m-%d-%H%M%S-%f")

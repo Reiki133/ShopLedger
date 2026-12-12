@@ -611,7 +611,9 @@ fn backups_restore_all_operational_records_and_attachments() {
     std::fs::create_dir_all(dir.join("receipts")).unwrap();
     std::fs::write(dir.join("receipts/sample.png"), b"fixture image bytes").unwrap();
     s.save(&d).unwrap();
-    let backup = s.backup().unwrap();
+    let destination = dir.join("selected backup location");
+    let backup = s.backup_in(&destination).unwrap();
+    assert_eq!(backup.parent(), Some(destination.as_path()));
     assert!(backup
         .with_extension("receipts")
         .join("sample.png")

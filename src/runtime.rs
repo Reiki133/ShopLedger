@@ -138,10 +138,21 @@ pub fn open_document(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("Could not open the PDF viewer: {e}"))
 }
 pub fn file_picker(save: bool, title: &str) -> Result<Option<PathBuf>, String> {
+    browse_path(save, false, title)
+}
+
+pub fn folder_picker(title: &str) -> Result<Option<PathBuf>, String> {
+    browse_path(false, true, title)
+}
+
+fn browse_path(save: bool, folder: bool, title: &str) -> Result<Option<PathBuf>, String> {
     #[cfg(target_os = "linux")]
     let out = {
         let mut c = Command::new("zenity");
         c.arg("--file-selection").arg(format!("--title={title}"));
+        if folder {
+            c.arg("--directory");
+        }
         if save {
             c.arg("--save").arg("--confirm-overwrite");
         }
@@ -152,7 +163,9 @@ pub fn file_picker(save: bool, title: &str) -> Result<Option<PathBuf>, String> {
         Command::new("osascript")
             .args([
                 "-e",
-                if save {
+                if folder {
+                    "POSIX path of (choose folder)"
+                } else if save {
                     "POSIX path of (choose file name)"
                 } else {
                     "POSIX path of (choose file)"
@@ -162,7 +175,9 @@ pub fn file_picker(save: bool, title: &str) -> Result<Option<PathBuf>, String> {
     };
     #[cfg(target_os = "windows")]
     let out = {
-        let script = if save {
+        let script = if folder {
+            "Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.FolderBrowserDialog; if($d.ShowDialog() -eq 'OK'){[Console]::Write($d.SelectedPath)}"
+        } else if save {
             "Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.SaveFileDialog; if($d.ShowDialog() -eq 'OK'){[Console]::Write($d.FileName)}"
         } else {
             "Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; if($d.ShowDialog() -eq 'OK'){[Console]::Write($d.FileName)}"
@@ -172,11 +187,12 @@ pub fn file_picker(save: bool, title: &str) -> Result<Option<PathBuf>, String> {
             .output()
     };
     let out =
-        out.map_err(|e| format!("File chooser unavailable; enter the file path instead: {e}"))?;
+        out.map_err(|e| format!("Could not open the system chooser: {e}"))?;
     if !out.status.success() {
         return Ok(None);
     }
-    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let output = String::from_utf8_lossy(&out.stdout);
+    let p = output.trim_end_matches(['\r', '\n']);
     Ok(if p.is_empty() {
         None
     } else {
