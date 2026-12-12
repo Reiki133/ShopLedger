@@ -229,7 +229,7 @@ impl ShopApp {
                     .iter()
                     .find(|c| c.id == self.invoice_customer)
                 {
-                    ui.label(RichText::new(&c.name).strong().color(GREEN));
+                    ui.label(RichText::new(&c.name).strong().color(INK));
                     muted(ui, &format!("{}  {}", c.phone, c.email));
                     let due = self.d.customer_due(c.id);
                     if due > 0 {

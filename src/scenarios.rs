@@ -946,11 +946,12 @@ fn correcting_a_posted_invoice_does_not_require_a_reason() {
         .find(|event| event.invoice == id && event.action == "Corrected")
         .unwrap();
     assert!(corrected_event.reason.is_empty());
-    let correction_entries = d.journal.iter()
-        .filter(|entry| entry.reference == "INV-CORRECT-NO-REASON")
-        .collect::<Vec<_>>();
-    assert!(correction_entries.iter().any(|entry| entry.memo == "Invoice correction reversal"));
-    assert!(correction_entries.iter().any(|entry| entry.memo == "Corrected invoice"));
+    let correction = &d.ops.invoice_corrections[0];
+    assert!(correction.reason.is_empty());
+    assert_eq!(d.journal[1].memo, "Correction credit memo · INV-CORRECT-NO-REASON");
+    assert_eq!(d.journal[2].memo, "Corrected invoice · INV-CORRECT-NO-REASON");
+    assert_eq!(d.journal[1].reference, correction.credit_memo);
+    assert_eq!(d.journal[2].reference, correction.replacement);
     balanced(&d);
 }
 
@@ -1040,6 +1041,11 @@ fn invoice_correction_moves_cash_overpayment_to_customer_deposit() {
     assert!(d.journal.iter().any(|entry| {
         entry.memo == "Move invoice correction overpayment to customer deposit"
     }));
+    assert_eq!(d.payments[0].reference, "PAY-FULL");
+    assert_eq!(d.account("Bank account", "0000", "9999"), 11300);
+    assert_eq!(d.ops.invoice_corrections[0].fund_adjustments, vec![d.journal[4].reference.clone()]);
+    assert!(d.journal[2..].iter().all(|entry| entry.reference != "INV-CORRECTION-OVERPAY"));
+    assert_eq!(d.customer_credit(1), 0);
     balanced(&d);
 }
 
@@ -1104,4 +1110,112 @@ fn invoice_correction_releases_excess_applied_customer_deposit() {
         entry.memo == format!("Release applied customer deposit DEP-{deposit}")
     }));
     balanced(&d);
+}
+
+#[test]
+fn invoice_correction_links_unique_postings_and_reverses_the_actual_previous_sale() {
+    use crate::records::{self, Target};
+
+    let mut d = books();
+    let id = sell(&mut d, "INV-CORRECTION-CHAIN", 10000, "2027-01-01");
+    let original = d.invoices[0].clone();
+    // An existing manual reference must not be reused, even with different case.
+    d.post("2027-01-01", &format!("cm-{}", d.next + 1), "Existing reference", vec![]).unwrap();
+    let history = serde_json::to_value(&d.journal).unwrap();
+    let mut revised = original.clone();
+    revised.lines[0].price = 8000;
+    revised.lines[0].category = "Parts".into();
+    d.correct_invoice(id, revised, "2027-01-02", "Changed scope").unwrap();
+    assert_eq!(serde_json::to_value(&d.journal[..2]).unwrap(), history);
+    assert_ne!(d.journal[2].reference.to_ascii_lowercase(), d.journal[1].reference);
+    let first = d.ops.invoice_corrections[0].clone();
+    assert_eq!(first.reversed_reference, original.number);
+
+    let mut d: Data = serde_json::from_value(serde_json::to_value(&d).unwrap()).unwrap();
+    d.normalize();
+    for account in &mut d.ops.accounts {
+        if account.name == "Parts revenue" {
+            account.sales_category.clear();
+        } else if account.name == "Service revenue" {
+            account.sales_category = "Parts".into();
+        }
+    }
+    let mut revised = d.invoices[0].clone();
+    revised.lines[0].price = 6000;
+    d.correct_invoice(id, revised, "2027-01-02", "Changed scope again").unwrap();
+    let second = &d.ops.invoice_corrections[1];
+    assert_eq!(second.reversed_reference, first.replacement);
+    assert_eq!(d.journal[4].splits, d.journal[3].splits.iter()
+        .map(|(account, amount)| (account.clone(), -*amount)).collect::<Vec<_>>());
+    assert_eq!(second.before.lines[0].price, 8000);
+    assert_eq!(second.after.lines[0].price, 6000);
+    assert_eq!((d.invoices[0].id, &d.invoices[0].number), (id, &original.number));
+    assert_eq!(d.account("Parts revenue", "0000", "9999"), 0);
+    assert_eq!(d.account("Service revenue", "0000", "9999"), -6000);
+    assert_eq!(d.account("HST payable", "0000", "9999"), -780);
+    assert_eq!(d.journal.iter().filter(|entry| entry.reference == original.number).count(), 1);
+    assert_eq!(d.journal.iter().map(|entry| &entry.reference)
+        .collect::<std::collections::BTreeSet<_>>().len(), d.journal.len());
+    let target = Target::Stored("ops.invoice_corrections".into(), format!("id:{}", second.id));
+    assert_eq!(records::source(&d, 4), Some(target.clone()));
+    assert_eq!(records::source(&d, 5), Some(target.clone()));
+    let records = records::all(&d);
+    let record = records.iter().find(|record| record.target == target).unwrap();
+    assert_eq!(records::category(record), "History & audit");
+    assert!(records::matches(&format!("{} {}", first.replacement, original.number), &record.text));
+
+    // Customer-issued credits must follow the latest posted account, not today's mapping.
+    d.ops.accounts.iter_mut().find(|a| a.name == "Service revenue").unwrap().sales_category.clear();
+    d.ops.accounts.iter_mut().find(|a| a.name == "Parts revenue").unwrap().sales_category = "Parts".into();
+    d.credit_invoice(id, 6000, 780, "2027-01-03", "Full credit").unwrap();
+    assert_eq!(d.account("Service revenue", "0000", "9999"), 0);
+    assert_eq!(d.balance(&d.invoices[0]), 0);
+    balanced(&d);
+}
+
+#[test]
+fn invoice_correction_preserves_legacy_journal_and_closed_period_atomicity() {
+    let mut d = books();
+    let id = sell(&mut d, "INV-LEGACY-CORRECTION", 10000, "2027-01-01");
+    let mut revised = d.invoices[0].clone();
+    revised.lines[0].price = 7500;
+    d.correct_invoice(id, revised, "2027-01-02", "Legacy correction").unwrap();
+    for (entry, memo) in d.journal[1..].iter_mut().zip(["Invoice correction reversal", "Corrected invoice"]) {
+        entry.reference = "INV-LEGACY-CORRECTION".into();
+        entry.memo = memo.into();
+    }
+    d.ops.invoice_corrections.clear();
+    d.ops.invoice_events.last_mut().unwrap().correction = None;
+    let mut d: Data = serde_json::from_value(serde_json::to_value(&d).unwrap()).unwrap();
+    let legacy = serde_json::to_value(&d.journal).unwrap();
+    d.settings.lock_date = "2027-01-02".into();
+    let before = serde_json::to_value(&d).unwrap();
+    let mut revised = d.invoices[0].clone();
+    revised.lines[0].price = 9000;
+    assert!(d.correct_invoice(id, revised.clone(), "2027-01-02", "Closed").is_err());
+    assert_eq!(serde_json::to_value(&d).unwrap(), before);
+    d.correct_invoice(id, revised, "2027-01-03", "Open period").unwrap();
+    assert_eq!(serde_json::to_value(&d.journal[..3]).unwrap(), legacy);
+    assert_eq!(d.ops.invoice_corrections[0].before.lines[0].price, 7500);
+    assert_eq!(d.account("Accounts receivable", "0000", "9999"), 10170);
+    balanced(&d);
+}
+
+#[test]
+fn invoice_correction_cannot_move_paid_history_to_another_customer() {
+    let mut d = books();
+    let id = sell(&mut d, "INV-ZEROED-CORRECTION", 10000, "2027-01-01");
+    d.pay(id, 11300, "Debit", "2027-01-02", "PAY-FULL").unwrap();
+    let mut revised = d.invoices[0].clone();
+    revised.lines[0].price = 0;
+    d.correct_invoice(id, revised, "2027-01-03", "Scope cancelled").unwrap();
+    assert_eq!(d.paid(id), 0);
+    let mut customer = d.customers[0].clone();
+    customer.id = 2;
+    d.customers.push(customer);
+    let before = serde_json::to_value(&d).unwrap();
+    let mut revised = d.invoices[0].clone();
+    revised.customer = 2;
+    assert!(d.correct_invoice(id, revised, "2027-01-04", "Wrong customer").is_err());
+    assert_eq!(serde_json::to_value(&d).unwrap(), before);
 }

@@ -69,6 +69,7 @@ pub fn category(record: &Record) -> &'static str {
             "ops.tax_returns" | "ops.tax_adjustments" | "ops.saved_reports" => "Tax & reports",
             "audit"
             | "ops.snapshots"
+            | "ops.invoice_corrections"
             | "ops.estimate_events"
             | "ops.estimate_meta"
             | "ops.import_batches"
@@ -390,6 +391,22 @@ pub fn all(d: &Data) -> Vec<Record> {
                 continue;
             };
             for (n, v) in values.into_iter().enumerate() {
+                if group == "invoice_corrections" {
+                    let title = format!(
+                        "{} · {}",
+                        v["credit_memo"].as_str().unwrap_or("Correction"),
+                        v["before"]["number"].as_str().unwrap_or("Invoice")
+                    );
+                    let summary = format!(
+                        "{} · Replacement {}",
+                        v["date"].as_str().unwrap_or_default(),
+                        v["replacement"].as_str().unwrap_or_default()
+                    );
+                    let target = Target::Stored(format!("ops.{group}"), stored_key(group, &v, n));
+                    let extra = related(d, &v);
+                    add("Invoice correction".into(), title, summary, v, target, extra);
+                    continue;
+                }
                 let id = v["id"].as_u64();
                 let name = v["name"]
                     .as_str()
@@ -459,6 +476,11 @@ pub fn all(d: &Data) -> Vec<Record> {
 }
 pub fn source(d: &Data, index: usize) -> Option<Target> {
     let entry = d.journal.get(index)?;
+    if let Some(correction) = d.invoice_correction_source(&entry.reference) {
+        return Some(Target::Stored(
+            "ops.invoice_corrections".into(), format!("id:{}", correction.id),
+        ));
+    }
     if let Some(i) = d.invoices.iter().find(|i| i.number == entry.reference) {
         return Some(Target::Document(i.id));
     }

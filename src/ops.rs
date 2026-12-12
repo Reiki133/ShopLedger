@@ -11,8 +11,15 @@ pub struct Account {
     pub active: bool,
     #[serde(default)]
     pub reporting_class: String,
-    #[serde(default)]
+    #[serde(default = "missing_sales_category")]
     pub sales_category: String,
+}
+
+// On load, distinguish an older account with no mapping field from an explicit Unassigned.
+const MISSING_SALES_CATEGORY: &str = "\0legacy-sales-category";
+
+fn missing_sales_category() -> String {
+    MISSING_SALES_CATEGORY.into()
 }
 impl Account {
     pub fn reporting_class(&self) -> &str {
@@ -53,10 +60,34 @@ pub struct InvoiceEvent {
     pub time: String,
     pub action: String,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction: Option<u64>,
     pub customer_name: String,
     pub vehicle_name: String,
     pub snapshot: Invoice,
 }
+
+// A reversal and replacement of a sale, not a spendable customer credit.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct InvoiceCorrection {
+    pub id: u64,
+    pub invoice: u64,
+    pub date: String,
+    pub reason: String,
+    pub reversed_reference: String,
+    pub credit_memo: String,
+    pub replacement: String,
+    pub fund_adjustments: Vec<String>,
+    pub before: Invoice,
+    pub after: Invoice,
+}
+
+impl Line {
+    pub fn is_unassigned_labour(&self) -> bool {
+        self.category == "Labour" && self.employee.trim().is_empty()
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Package {
     pub id: u64,
@@ -283,10 +314,14 @@ pub struct Operations {
     pub estimate_meta: Vec<crate::estimates::EstimateMeta>,
     pub estimate_events: Vec<crate::estimates::EstimateEvent>,
     pub invoice_events: Vec<InvoiceEvent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub invoice_corrections: Vec<InvoiceCorrection>,
     pub estimate_valid_days: i64,
     #[serde(skip)]
     pub allow_locked: bool,
     pub accounts: Vec<Account>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    renamed_chart_defaults: BTreeSet<String>,
     pub vendors: Vec<Vendor>,
     pub employees: Vec<String>,
     pub payment_terms: Vec<PaymentTerms>,
@@ -341,9 +376,11 @@ impl Default for Operations {
             estimate_meta: vec![],
             estimate_events: vec![],
             invoice_events: vec![],
+            invoice_corrections: vec![],
             estimate_valid_days: 30,
             allow_locked: false,
             accounts: standard_accounts(),
+            renamed_chart_defaults: BTreeSet::new(),
             vendors: vec![],
             employees: vec![],
             payment_terms: default_payment_terms(),
@@ -415,7 +452,7 @@ pub fn default_payment_terms() -> Vec<PaymentTerms> {
 
 #[cfg(test)]
 mod tests {
-    use super::Operations;
+    use super::{Data, Line, Operations};
 
     #[test]
     fn older_company_data_defaults_to_an_empty_employee_roster() {
@@ -438,6 +475,81 @@ mod tests {
             loaded.employees,
             vec!["Ari".to_string(), "Riley".to_string()]
         );
+    }
+
+    fn posted_labour_fixture() -> Data {
+        let mut d = Data::demo();
+        d.ops.employees = vec!["Ari".into(), "Riley".into()];
+        let mut invoice = d.invoices[0].clone();
+        invoice.number = "INV-LABOUR-TEST".into();
+        invoice.lines[0].employee.clear();
+        invoice.lines.push(Line {
+            category: "Parts".into(),
+            description: "Brake pads".into(),
+            qty: 1,
+            price: 4500,
+            taxable: true,
+            hours: 0,
+            employee: String::new(),
+        });
+        d.issue(invoice).unwrap();
+        d
+    }
+
+    #[test]
+    fn assigning_invoice_labour_preserves_paid_closed_period_invoice_and_ledger() {
+        let mut d = posted_labour_fixture();
+        let invoice = d.invoices.last().unwrap().clone();
+        d.pay(invoice.id, invoice.total(), "Debit", &invoice.date, "")
+            .unwrap();
+        d.settings.lock_date = invoice.date.clone();
+        let mut expected = d.clone();
+        expected.invoices.last_mut().unwrap().lines[0].employee = "Riley".into();
+
+        d.assign_invoice_labour(invoice.id, 0, "Riley").unwrap();
+
+        let event = d.ops.invoice_events.pop().unwrap();
+        assert_eq!(event.invoice, invoice.id);
+        assert_eq!(event.action, "Labour assigned");
+        assert!(event.reason.contains("Labour line 1") && event.reason.contains("Riley"));
+        assert_eq!(event.snapshot.lines[0].employee, "Riley");
+        let audit = d.audit.pop().unwrap();
+        assert!(audit.action.contains(&invoice.number) && audit.action.contains("Riley"));
+        assert_eq!(d.balance(d.invoices.last().unwrap()), 0);
+        assert_eq!(
+            serde_json::to_value(&d.journal).unwrap(),
+            serde_json::to_value(&expected.journal).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&d).unwrap(),
+            serde_json::to_value(&expected).unwrap(),
+            "the only mutation besides the two audit entries is the employee attribution"
+        );
+    }
+
+    #[test]
+    fn assigning_invoice_labour_rejects_ineligible_lines_and_employees() {
+        let mut d = posted_labour_fixture();
+        let id = d.invoices.last().unwrap().id;
+        let assigned_id = d.invoices[0].id;
+        let before = serde_json::to_value(&d).unwrap();
+        for (invoice, line, employee) in [
+            (id, 0, "Not in roster"),
+            (id, 0, " "),
+            (id, 1, "Ari"),
+            (id, 2, "Ari"),
+            (assigned_id, 0, "Ari"),
+            (u64::MAX, 0, "Ari"),
+        ] {
+            assert!(d.assign_invoice_labour(invoice, line, employee).is_err());
+        }
+        assert_eq!(serde_json::to_value(&d).unwrap(), before);
+
+        for status in ["Draft", "Estimate", "Voided", "History"] {
+            d.invoices.last_mut().unwrap().status = status.into();
+            assert!(d.assign_invoice_labour(id, 0, "Ari").is_err());
+        }
+        assert!(d.invoices.last().unwrap().lines[0].is_unassigned_labour());
     }
 }
 pub fn standard_accounts() -> Vec<Account> {
@@ -630,14 +742,34 @@ impl Data {
         Err(format!("Assign a revenue account to {category} invoice lines in the chart of accounts"))
     }
 
-    pub fn posted_invoice_revenue_splits(&self, invoice: &Invoice) -> Result<Vec<(String, i64)>, String> {
-        if let Some(entry) = self.journal.iter().rev().find(|entry| {
-            entry.journal == "Sales"
-                && entry.reference == invoice.number
+    pub fn invoice_correction_source(&self, reference: &str) -> Option<&InvoiceCorrection> {
+        self.ops.invoice_corrections.iter().find(|correction| {
+            correction.credit_memo == reference
+                || correction.replacement == reference
+                || correction.fund_adjustments.iter().any(|r| r == reference)
+        })
+    }
+
+    fn posted_invoice_entry(&self, invoice: &Invoice) -> Result<Option<&Entry>, String> {
+        if let Some(correction) = self.ops.invoice_corrections.iter().rev()
+            .find(|correction| correction.invoice == invoice.id)
+        {
+            return self.journal.iter().rev().find(|entry| {
+                entry.journal == "Sales" && entry.reference == correction.replacement
+            }).map(Some).ok_or_else(|| "The corrected invoice's replacement posting is missing".into());
+        }
+        // Older saves posted both the original sale and any replacements under the INV number.
+        Ok(self.journal.iter().rev().find(|entry| {
+            entry.reference == invoice.number
+                && (entry.journal == "Sales" || (entry.journal == "General" && invoice.subtotal() == 0))
                 && (entry.memo.starts_with("Invoice ·") || entry.memo.starts_with("Corrected invoice"))
-        }) {
+        }))
+    }
+
+    pub fn posted_invoice_revenue_splits(&self, invoice: &Invoice) -> Result<Vec<(String, i64)>, String> {
+        if let Some(entry) = self.posted_invoice_entry(invoice)? {
             return Ok(entry.splits.iter()
-                .filter(|(name, amount)| *amount < 0 && self.ops.accounts.iter().any(|account| account.name == *name && account.kind == "Revenue"))
+                .filter(|(name, amount)| *amount < 0 && name != "Accounts receivable" && name != "HST payable")
                 .map(|(name, amount)| (name.clone(), -*amount))
                 .collect());
         }
@@ -666,8 +798,22 @@ impl Data {
         }).filter(|(_, value)| *value > 0).collect())
     }
 
+    pub fn chart_name_is_fixed(name: &str) -> bool {
+        // These names are identifiers in automatic postings or cash-flow logic.
+        matches!(name,
+            "Bank account" | "Cash on hand" | "Accounts receivable" | "Accounts payable"
+            | "HST recoverable" | "HST payable" | "Vendor credits" | "Customer deposits"
+            | "Customer credits" | "Equipment" | "Accumulated depreciation" | "Depreciation"
+            | "Loan payable" | "Owner contributions" | "Owner draws" | "Opening balance equity"
+            | "Interest revenue" | "Cash rounding" | "Tax adjustments"
+        )
+    }
+
     pub fn rename_account(&mut self, old_name: &str, new_name: &str) -> Result<(), String> {
         let new_name = new_name.trim();
+        if old_name != new_name && Self::chart_name_is_fixed(old_name) {
+            return Err("This system account name is required for automatic posting or reporting".into());
+        }
         if new_name.is_empty() || self.ops.accounts.iter().any(|account| account.name == new_name && account.name != old_name) {
             return Err("Choose a unique, non-empty account name".into());
         }
@@ -682,6 +828,10 @@ impl Data {
         }
         account.reporting_class = account.reporting_class().into();
         account.name = new_name.into();
+        if standard_accounts().iter().any(|account| account.name == old_name) {
+            self.ops.renamed_chart_defaults.insert(old_name.into());
+        }
+        self.ops.renamed_chart_defaults.remove(new_name);
 
         for entry in &mut self.journal {
             for (account, _) in &mut entry.splits {
@@ -753,15 +903,17 @@ impl Data {
             self.ops.default_vendor_terms_id = self.terms_id_for_days(self.ops.default_terms);
         }
         for a in standard_accounts() {
-            if !self.ops.accounts.iter().any(|x| x.name == a.name) {
+            if !self.ops.renamed_chart_defaults.contains(&a.name)
+                && !self.ops.accounts.iter().any(|x| x.name == a.name)
+            {
                 self.ops.accounts.push(a)
             }
         }
         for account in &mut self.ops.accounts {
-            if account.sales_category.is_empty() {
-                account.sales_category = match account.name.as_str() {
-                    "Parts revenue" => "Parts".into(),
-                    "Service revenue" => "All".into(),
+            if account.sales_category == MISSING_SALES_CATEGORY {
+                account.sales_category = match (account.kind.as_str(), account.name.as_str()) {
+                    ("Revenue", "Parts revenue") => "Parts".into(),
+                    ("Revenue", "Service revenue") => "All".into(),
                     _ => String::new(),
                 };
             }
@@ -899,11 +1051,58 @@ impl Data {
             time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             action: action.into(),
             reason: reason.into(),
+            correction: None,
             customer_name: self.customer(invoice.customer),
             vehicle_name: self.vehicle_name(invoice),
             snapshot: invoice.clone(),
         });
     }
+
+    pub fn allows_labour_attribution(&self, invoice: &Invoice) -> bool {
+        invoice.status == "Posted"
+            && !self.is_estimate(invoice)
+            && !self.ops.imported_openings.contains(&invoice.id)
+    }
+
+    pub fn assign_invoice_labour(
+        &mut self,
+        invoice_id: u64,
+        line_index: usize,
+        employee: &str,
+    ) -> Result<(), String> {
+        let employee = employee.trim();
+        if employee.is_empty() || !self.ops.employees.iter().any(|name| name == employee) {
+            return Err("Choose an employee from the active roster".into());
+        }
+        let index = self
+            .invoices
+            .iter()
+            .position(|invoice| invoice.id == invoice_id)
+            .ok_or("Invoice not found")?;
+        if !self.allows_labour_attribution(&self.invoices[index]) {
+            return Err("Labour attribution is only available on posted service invoices".into());
+        }
+
+        let invoice = &mut self.invoices[index];
+        let line = invoice.lines.get_mut(line_index).ok_or("Line not found")?;
+        if line.category != "Labour" {
+            return Err("Only labour lines can be assigned".into());
+        }
+        if !line.is_unassigned_labour() {
+            return Err("This labour line already has an employee".into());
+        }
+        line.employee = employee.into();
+        let detail = format!(
+            "Labour line {} ({}) assigned to {employee}",
+            line_index + 1,
+            line.description
+        );
+        let invoice = invoice.clone();
+        self.record_invoice_event(&invoice, "Labour assigned", &detail);
+        self.log(format!("Invoice {}: {detail} (reporting only)", invoice.number));
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self
             .journal
@@ -973,22 +1172,6 @@ impl Data {
             .accounts
             .iter()
             .filter(|a| a.kind == "Expense")
-            .map(|a| self.account(&a.name, f, t))
-            .sum()
-    }
-    pub fn cogs(&self, f: &str, t: &str) -> i64 {
-        self.ops
-            .accounts
-            .iter()
-            .filter(|a| a.active && a.reporting_class() == "COGS")
-            .map(|a| self.account(&a.name, f, t))
-            .sum()
-    }
-    pub fn sga(&self, f: &str, t: &str) -> i64 {
-        self.ops
-            .accounts
-            .iter()
-            .filter(|a| a.active && a.reporting_class() == "SG&A")
             .map(|a| self.account(&a.name, f, t))
             .sum()
     }
@@ -1558,15 +1741,20 @@ impl Data {
             .find(|invoice| invoice.id == id)
             .cloned()
             .ok_or("Invoice not found")?;
-        if old.status != "Posted" || self.is_estimate(&old) || old.imported {
+        if old.status != "Posted" || self.is_estimate(&old) || old.imported
+            || self.ops.imported_openings.contains(&id)
+        {
             return Err("Only a native posted invoice can be reopened for correction".into());
         }
         let applied_funds = self.paid(id) + self.credit_applied(id);
-        if applied_funds > 0 && old.customer != revised.customer {
-            return Err(
-                "Keep the original customer when correcting an invoice with applied funds"
-                    .into(),
-            );
+        if old.customer != revised.customer
+            && (self.payments.iter().any(|payment| payment.invoice == id)
+                || self.ops.credits.iter().any(|credit| credit.invoice == id)
+                || self.ops.credit_allocations.iter().any(|allocation| allocation.invoice == id)
+                || self.ops.deposit_allocations.iter().any(|allocation| allocation.invoice == id)
+                || self.ops.interest.iter().any(|interest| interest.invoice == id))
+        {
+            return Err("Keep the original customer when correcting an invoice with payment, credit, deposit, or interest history".into());
         }
         let prior_credits = self
             .ops
@@ -1586,12 +1774,17 @@ impl Data {
             || !date_valid(&revised.due)
             || revised.due < revised.date
             || revised.lines.is_empty()
+            || revised.lines.len() > 1000
+            || !(0..=10000).contains(&revised.rate)
             || revised
                 .lines
                 .iter()
                 .any(|line| line.qty < 1 || line.price < 0 || line.description.trim().is_empty())
+            || revised.lines.iter().map(|line| i128::from(line.net())).sum::<i128>()
+                > 100_000_000_000
             || revised.discount < 0
             || revised.subtotal() < 0
+            || !(0..=100_000_000_000).contains(&revised.hst())
             || !self.customers.iter().any(|customer| {
                 customer.id == revised.customer && customer.vehicles.get(revised.vehicle).is_some()
             })
@@ -1607,20 +1800,57 @@ impl Data {
         if serde_json::to_value(&old).ok() == serde_json::to_value(&revised).ok() {
             return Err("The corrected invoice has no changes".into());
         }
-        let original_revenue = self.posted_invoice_revenue_splits(&old)?;
+        let original = self.posted_invoice_entry(&old)?
+            .ok_or("Cannot correct an invoice without its posted sale entry")?;
+        if correction_date < original.date.as_str() || correction_date < revised.date.as_str() {
+            return Err("The correction date cannot precede the sale posting or revised invoice date".into());
+        }
+        let posted_amount = |account: &str| original.splits.iter()
+            .filter(|(name, _)| name == account)
+            .map(|(_, amount)| i128::from(*amount))
+            .sum::<i128>();
+        if posted_amount("Accounts receivable") != i128::from(old.total())
+            || posted_amount("HST payable") != -i128::from(old.hst())
+        {
+            return Err("The current invoice does not match its posted amounts".into());
+        }
+        let reversal_splits = original.splits.iter()
+            .map(|(account, amount)| amount.checked_neg().map(|amount| (account.clone(), amount)))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("The original sale amounts cannot be reversed")?;
+        let mut excess = (applied_funds - revised.total()).max(0);
+        if excess > 0 && (self.payments.iter().any(|p| p.invoice == id && p.date.as_str() > correction_date)
+            || self.ops.credit_allocations.iter().chain(&self.ops.deposit_allocations)
+                .any(|a| a.invoice == id && a.date.as_str() > correction_date)
+            || self.ops.deposits.iter().any(|d| d.correction_invoice == Some(id) && d.date.as_str() > correction_date))
+        {
+            return Err("The correction would release funds before they were recorded. Use a date on or after the latest fund activity.".into());
+        }
         let revised_revenue = self.invoice_revenue_splits(&revised)?;
         let mut staged = self.clone();
-        let mut reversal_splits = vec![("Accounts receivable".into(), -old.total())];
-        reversal_splits.extend(original_revenue);
-        reversal_splits.push(("HST payable".into(), old.hst()));
-        staged.post(
+        let (correction_id, credit_memo, replacement) = loop {
+            let correction_id = staged.id();
+            let credit_memo = format!("CM-{correction_id}");
+            let replacement = format!("COR-{correction_id}");
+            let adjustment_prefix = format!("{replacement}-");
+            if !staged.journal.iter().map(|entry| entry.reference.as_str())
+                .chain(staged.invoices.iter().map(|invoice| invoice.number.as_str()))
+                .any(|reference| {
+                    reference.eq_ignore_ascii_case(&credit_memo)
+                        || reference.eq_ignore_ascii_case(&replacement)
+                        || reference.get(..adjustment_prefix.len())
+                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&adjustment_prefix))
+                })
+            {
+                break (correction_id, credit_memo, replacement);
+            }
+        };
+        let note = if reason.is_empty() { String::new() } else { format!(" · {reason}") };
+        staged.source_post(
+            "Sales",
             correction_date,
-            &old.number,
-            &if reason.is_empty() {
-                "Invoice correction reversal".to_string()
-            } else {
-                format!("Invoice correction reversal · {reason}")
-            },
+            &credit_memo,
+            &format!("Correction credit memo · {}{note}", old.number),
             reversal_splits,
         )?;
         let mut corrected_splits = vec![("Accounts receivable".into(), revised.total())];
@@ -1630,17 +1860,14 @@ impl Data {
                 .map(|(account, amount)| (account, -amount)),
         );
         corrected_splits.push(("HST payable".into(), -revised.hst()));
-        staged.post(
+        staged.source_post(
+            "Sales",
             correction_date,
-            &old.number,
-            &if reason.is_empty() {
-                "Corrected invoice".to_string()
-            } else {
-                format!("Corrected invoice · {reason}")
-            },
+            &replacement,
+            &format!("Corrected invoice · {}{note}", old.number),
             corrected_splits,
         )?;
-        let mut excess = (staged.paid(id) + staged.credit_applied(id) - revised.total()).max(0);
+        let adjustment_start = staged.journal.len();
         let credit_sources = staged
             .ops
             .credit_allocations
@@ -1666,7 +1893,7 @@ impl Data {
             staged.source_post(
                 "General",
                 correction_date,
-                &old.number,
+                &format!("{replacement}-CR-{source}"),
                 &format!("Release applied customer credit CR-{source}"),
                 vec![
                     ("Accounts receivable".into(), release),
@@ -1741,7 +1968,7 @@ impl Data {
             staged.source_post(
                 "General",
                 correction_date,
-                &old.number,
+                &format!("{replacement}-DEP-{source}"),
                 &format!("Release applied customer deposit DEP-{source}"),
                 vec![
                     ("Accounts receivable".into(), release),
@@ -1763,7 +1990,7 @@ impl Data {
             staged.source_post(
                 "General",
                 correction_date,
-                &old.number,
+                &format!("{replacement}-OVERPAY"),
                 "Move invoice correction overpayment to customer deposit",
                 vec![
                     ("Accounts receivable".into(), excess),
@@ -1779,7 +2006,7 @@ impl Data {
                 amount: excess,
                 method: "Invoice correction".into(),
                 account: String::new(),
-                reference: old.number.clone(),
+                reference: format!("{replacement}-OVERPAY"),
                 ..Default::default()
             });
         }
@@ -1794,10 +2021,23 @@ impl Data {
             .retain(|snapshot| snapshot.invoice != id);
         staged.snapshot_invoice(id);
         staged.record_invoice_event(&revised, "Corrected", reason);
-        staged.log(if reason.is_empty() {
-            format!("Invoice {} corrected", revised.number)
-        } else {
-            format!("Invoice {} corrected · {reason}", revised.number)
+        staged.ops.invoice_events.last_mut().unwrap().correction = Some(correction_id);
+        staged.log(format!(
+            "Invoice {} corrected · credit memo {credit_memo} · replacement {replacement}{note}",
+            revised.number
+        ));
+        staged.ops.invoice_corrections.push(InvoiceCorrection {
+            id: correction_id,
+            invoice: id,
+            date: correction_date.into(),
+            reason: reason.into(),
+            reversed_reference: original.reference.clone(),
+            credit_memo,
+            replacement,
+            fund_adjustments: staged.journal[adjustment_start..].iter()
+                .map(|entry| entry.reference.clone()).collect(),
+            before: old,
+            after: revised,
         });
         *self = staged;
         Ok(())

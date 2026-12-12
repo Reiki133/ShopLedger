@@ -1,10 +1,17 @@
 use super::*;
 use crate::{import as importer, runtime::*};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::mpsc::{self, Receiver},
 };
+
+#[derive(Clone, PartialEq)]
+enum ChartForm {
+    New,
+    Edit(String),
+}
+
 #[derive(Clone)]
 pub(super) struct PurchaseEdit {
     pub description: String,
@@ -114,6 +121,10 @@ pub(super) struct WorkState {
     pub new_account_kind: String,
     pub new_account_cash: bool,
     pub new_account_category: String,
+    chart_drafts: BTreeMap<String, Account>,
+    chart_form: Option<ChartForm>,
+    chart_ledger: Option<String>,
+    chart_split: Option<(usize, usize)>,
     pub rate_date: String,
     pub rate: String,
     pub tax_line: String,
@@ -127,8 +138,6 @@ pub(super) struct WorkState {
     policy_enabled: bool,
     policy_auto: bool,
     policy_approved: bool,
-    pub markup_cost: String,
-    pub markup_percent: String,
     pub new_terms_name: String,
     pub new_terms_days: i64,
     pub new_employee: String,
@@ -200,6 +209,10 @@ pub(super) struct WorkView {
     new_account_kind: String,
     new_account_cash: bool,
     new_account_category: String,
+    chart_drafts: BTreeMap<String, Account>,
+    chart_form: Option<ChartForm>,
+    chart_ledger: Option<String>,
+    chart_split: Option<(usize, usize)>,
     rate_date: String,
     rate: String,
     tax_line: String,
@@ -213,8 +226,6 @@ pub(super) struct WorkView {
     policy_enabled: bool,
     policy_auto: bool,
     policy_approved: bool,
-    markup_cost: String,
-    markup_percent: String,
 }
 impl WorkState {
     pub(super) fn view(&self) -> WorkView {
@@ -282,6 +293,10 @@ impl WorkState {
             new_account_kind: self.new_account_kind.clone(),
             new_account_cash: self.new_account_cash.clone(),
             new_account_category: self.new_account_category.clone(),
+            chart_drafts: self.chart_drafts.clone(),
+            chart_form: self.chart_form.clone(),
+            chart_ledger: self.chart_ledger.clone(),
+            chart_split: self.chart_split,
             rate_date: self.rate_date.clone(),
             rate: self.rate.clone(),
             tax_line: self.tax_line.clone(),
@@ -295,8 +310,6 @@ impl WorkState {
             policy_enabled: self.policy_enabled.clone(),
             policy_auto: self.policy_auto.clone(),
             policy_approved: self.policy_approved.clone(),
-            markup_cost: self.markup_cost.clone(),
-            markup_percent: self.markup_percent.clone(),
         }
     }
     pub(super) fn restore_view(&mut self, view: &WorkView) {
@@ -363,6 +376,10 @@ impl WorkState {
         self.new_account_kind = view.new_account_kind.clone();
         self.new_account_cash = view.new_account_cash.clone();
         self.new_account_category = view.new_account_category.clone();
+        self.chart_drafts = view.chart_drafts.clone();
+        self.chart_form = view.chart_form.clone();
+        self.chart_ledger = view.chart_ledger.clone();
+        self.chart_split = view.chart_split;
         self.rate_date = view.rate_date.clone();
         self.rate = view.rate.clone();
         self.tax_line = view.tax_line.clone();
@@ -376,8 +393,6 @@ impl WorkState {
         self.policy_enabled = view.policy_enabled.clone();
         self.policy_auto = view.policy_auto.clone();
         self.policy_approved = view.policy_approved.clone();
-        self.markup_cost = view.markup_cost.clone();
-        self.markup_percent = view.markup_percent.clone();
     }
 }
 impl Default for WorkState {
@@ -470,6 +485,10 @@ impl Default for WorkState {
             new_account_kind: "Expense".into(),
             new_account_cash: false,
             new_account_category: String::new(),
+            chart_drafts: BTreeMap::new(),
+            chart_form: None,
+            chart_ledger: None,
+            chart_split: None,
             rate_date: today(),
             rate: "13.00".into(),
             tax_line: "104".into(),
@@ -483,8 +502,6 @@ impl Default for WorkState {
             policy_enabled: false,
             policy_auto: false,
             policy_approved: false,
-            markup_cost: String::new(),
-            markup_percent: "30.00".into(),
             new_terms_name: String::new(),
             new_terms_days: 30,
             new_employee: String::new(),
@@ -926,6 +943,93 @@ impl ShopApp {
             });
         });
     }
+    pub(super) fn invoice_labour_attribution(&mut self, ui: &mut Ui, invoice: &Invoice) {
+        if !self.d.allows_labour_attribution(invoice)
+            || !invoice.lines.iter().any(|line| line.category == "Labour")
+        {
+            return;
+        }
+        let mut employees = self.d.ops.employees.clone();
+        employees.sort_by_key(|name| name.to_lowercase());
+        let read_only = self
+            .work
+            .companies
+            .current()
+            .is_some_and(|company| company.archived);
+        let mut assignment = None;
+        ui.add_space(10.);
+        card().show(ui, |ui| {
+            ui.label(RichText::new("Labour attribution").strong());
+            muted(
+                ui,
+                "Reporting only. Assigning an employee does not change the posted invoice totals or ledger.",
+            );
+            if employees.is_empty()
+                && !read_only
+                && invoice.lines.iter().any(Line::is_unassigned_labour)
+            {
+                muted(
+                    ui,
+                    "Add employees under Settings > Billing & operations > Employees.",
+                );
+            }
+            for (index, line) in invoice.lines.iter().enumerate() {
+                if line.category != "Labour" {
+                    continue;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Line {}: {}", index + 1, line.description));
+                    if !line.is_unassigned_labour() {
+                        ui.label(&line.employee);
+                    } else if employees.is_empty() || read_only {
+                        muted(ui, "Unassigned");
+                    } else {
+                        let id = ui.make_persistent_id((
+                            "labour_assignment",
+                            &self.work.companies.active,
+                            invoice.id,
+                            index,
+                            &line.description,
+                        ));
+                        let mut employee = ui
+                            .data(|data| data.get_temp::<String>(id))
+                            .filter(|name| employees.contains(name))
+                            .unwrap_or_default();
+                        ComboBox::from_id_salt(id.with("employee"))
+                            .selected_text(if employee.is_empty() {
+                                "Choose employee"
+                            } else {
+                                &employee
+                            })
+                            .show_ui(ui, |ui| {
+                                for name in &employees {
+                                    ui.selectable_value(&mut employee, name.clone(), name);
+                                }
+                            });
+                        if ui
+                            .add_enabled(!employee.is_empty(), Button::new("Assign"))
+                            .clicked()
+                        {
+                            assignment = Some((index, employee, id));
+                        } else if !employee.is_empty() {
+                            ui.data_mut(|data| data.insert_temp(id, employee));
+                        }
+                    }
+                });
+            }
+        });
+        if let Some((index, employee, id)) = assignment {
+            // Attribution does not use a pending accounting-period override.
+            let unlock = std::mem::take(&mut self.unlock);
+            self.commit(|d| d.assign_invoice_labour(invoice.id, index, &employee));
+            self.unlock = unlock;
+            if self.error.is_empty() {
+                ui.data_mut(|data| data.remove::<String>(id));
+                self.notice = format!("Labour assigned to {employee}. Ledger unchanged.");
+            }
+        }
+    }
+
     pub(super) fn invoice_interest_policy(&mut self, ui: &mut Ui, i: &Invoice) {
         if i.status != "Posted" {
             return;
@@ -3846,9 +3950,63 @@ impl ShopApp {
                 self.remove_employee(&name);
             }
             if self.d.ops.employees.is_empty() {
-                muted(ui, "No employees yet. Add one to make it available on labor lines.");
+                muted(ui, "No employees yet. Add one to make them available on labour lines.");
             }
+            ui.separator();
+            self.unassigned_labour_queue(ui);
         });
+    }
+
+    fn unassigned_labour_queue(&mut self, ui: &mut Ui) {
+        let mut invoices: Vec<_> = self
+            .d
+            .invoices
+            .iter()
+            .filter(|invoice| self.d.allows_labour_attribution(invoice))
+            .filter_map(|invoice| {
+                let count = invoice
+                    .lines
+                    .iter()
+                    .filter(|line| line.is_unassigned_labour())
+                    .count();
+                (count > 0).then_some((invoice, count))
+            })
+            .collect();
+        if invoices.is_empty() {
+            muted(ui, "No unassigned labour on posted invoices.");
+            return;
+        }
+
+        let mut open = None;
+        let count = invoices.len();
+        let unit = if count == 1 { "invoice" } else { "invoices" };
+        CollapsingHeader::new(format!("Unassigned labour · {count} {unit}"))
+            .id_salt("employee_unassigned_labour")
+            .show(ui, |ui| {
+                muted(
+                    ui,
+                    "Open an invoice to assign its labour without correcting or reposting it.",
+                );
+                invoices.sort_unstable_by(|(a, _), (b, _)| b.date.cmp(&a.date).then(b.id.cmp(&a.id)));
+                for (invoice, count) in &invoices {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.link(&invoice.number).clicked() {
+                            open = Some(invoice.id);
+                        }
+                        muted(
+                            ui,
+                            &format!(
+                                "{} · {} · {count} unassigned",
+                                invoice.date,
+                                self.d.customer(invoice.customer)
+                            ),
+                        );
+                    });
+                }
+            });
+        if let Some(id) = open {
+            self.view_invoice(id);
+        }
     }
 
     fn add_employee(&mut self) {
@@ -4038,182 +4196,481 @@ impl ShopApp {
         });
     }
     pub(super) fn chart_of_accounts_editor(&mut self, ui: &mut Ui) {
-        card().show(ui, |ui| {
-            ui.label(RichText::new("Create account").size(19.).strong());
-            ui.horizontal_wrapped(|ui| {
-                field(ui, "Account name", &mut self.work.new_account);
-                ComboBox::from_id_salt("account_kind")
-                    .selected_text(&self.work.new_account_kind)
-                    .show_ui(ui, |ui| {
-                        for kind in ["Asset", "Contra asset", "Liability", "Equity", "Revenue", "Expense"] {
-                            ui.selectable_value(&mut self.work.new_account_kind, kind.into(), kind);
-                        }
-                    });
-            });
-            if self.work.new_account_kind == "Revenue" {
-                ComboBox::from_id_salt("new_account_sales_category")
-                    .selected_text(if self.work.new_account_category.is_empty() {
-                        "Unassigned"
-                    } else {
-                        self.work.new_account_category.as_str()
-                    })
-                    .show_ui(ui, |ui| {
-                        for (value, label) in [
-                            ("", "Unassigned"),
-                            ("All", "All sales (fallback)"),
-                            ("Labour", "Labour"),
-                            ("Parts", "Parts"),
-                            ("Fees", "Fees"),
-                        ] {
-                            ui.selectable_value(&mut self.work.new_account_category, value.into(), label);
-                        }
-                    });
+        let ledger = self.work.chart_ledger.clone();
+        let form = self.work.chart_form.clone();
+        if ledger.is_some() || form.is_none() {
+            self.period_picker(ui);
+            if !date_valid(&self.from) || !date_valid(&self.to) || self.from > self.to {
+                muted(ui, "Enter a valid start and end date (YYYY-MM-DD).");
+                return;
             }
-            ui.checkbox(&mut self.work.new_account_cash, "Cash / bank asset");
-            if primary(ui, "Add account").clicked() {
-                let classification = match self.work.new_account_kind.as_str() {
-                    "Revenue" => "Revenue",
-                    "Expense" => "SG&A",
-                    _ => "Other",
-                };
-                let account = Account {
-                    name: self.work.new_account.trim().into(),
-                    kind: self.work.new_account_kind.clone(),
-                    cash: self.work.new_account_cash,
-                    active: true,
-                    reporting_class: classification.into(),
-                    sales_category: if self.work.new_account_kind == "Revenue" {
-                        self.work.new_account_category.clone()
-                    } else {
-                        String::new()
-                    },
-                };
-                self.commit(|data| {
-                    if account.name.is_empty()
-                        || data.ops.accounts.iter().any(|existing| existing.name == account.name)
-                    {
-                        return Err("Choose a unique account name".into());
+        }
+        let had_transaction = self.work.chart_split.is_some();
+        let top = Rect::from_min_size(ui.cursor().min, vec2(1., 1.));
+        if let Some(account) = &ledger {
+            self.chart_account_ledger(ui, account);
+        } else {
+            match &form {
+                Some(ChartForm::New) => self.chart_new_account(ui),
+                Some(ChartForm::Edit(name)) => self.chart_edit_account(ui, name),
+                None => self.chart_accounts_table(ui),
+            }
+        }
+        if self.work.chart_ledger != ledger || self.work.chart_form != form
+            || (!had_transaction && self.work.chart_split.is_some())
+        {
+            ui.scroll_to_rect(top, Some(Align::Min));
+        }
+    }
+
+    fn chart_accounts_table(&mut self, ui: &mut Ui) {
+        let through = &self.to;
+        let mut balances = chart_balances(&self.d, &self.from, through);
+        let mut rows = Vec::new();
+        for account in &self.d.ops.accounts {
+            let balance = balances.remove(account.name.as_str()).unwrap_or_default();
+            if crate::estimates::text_matches(&self.search, &account.name) {
+                rows.push((account.name.as_str(), Some(account), balance));
+            }
+        }
+        rows.extend(
+            balances.into_iter()
+                .filter(|(name, _)| crate::estimates::text_matches(&self.search, name))
+                .map(|(name, balance)| (name, None, balance)),
+        );
+        rows.sort_by_cached_key(|(name, account, _)| {
+            (account.map_or((5, 0), chart_account_group), name.to_lowercase())
+        });
+
+        card().inner_margin(12).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Accounts").size(19.).strong());
+                muted(ui, &format!("{} shown", rows.len()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if primary(ui, "+ New account").clicked() {
+                        self.work.chart_form = Some(ChartForm::New);
                     }
-                    if account.cash && account.kind != "Asset" {
-                        return Err("Only cash/bank assets belong in cash flow".into());
-                    }
-                    if account.kind == "Revenue"
-                        && account.active
-                        && !account.sales_category.is_empty()
-                        && data.ops.accounts.iter().any(|existing| {
-                            existing.kind == "Revenue"
-                                && existing.active
-                                && existing.sales_category == account.sales_category
-                        })
-                    {
-                        return Err("Only one active revenue account can own each invoice category".into());
-                    }
-                    data.ops.accounts.push(account);
-                    data.log("Account added to chart");
-                    Ok(())
                 });
-                if self.error.is_empty() {
-                    self.work.new_account.clear();
-                    self.work.new_account_category.clear();
+            });
+            muted(ui, &format!("Net change: {} to {through} · Ending balance: through {through} · Debit positive, credit negative", self.from));
+            ui.add_space(6.);
+            if rows.is_empty() {
+                muted(ui, if self.search.trim().is_empty() {
+                    "No accounts in this chart."
+                } else {
+                    "No accounts match the page filter."
+                });
+                return;
+            }
+
+            ScrollArea::horizontal().id_salt("chart_accounts_table").show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                let widths = [210., 106., 76., 136., 88., 76., 108., 142., 62.];
+                chart_table_header(ui, &widths, [
+                    "Account", "Type", "Class", "Invoice category", "Cash / bank", "Status", "Net Change", "Balance at End Date", "Action",
+                ], &[6, 7, 8]);
+
+                let mut section = None;
+                for (index, (name, account, (change, balance))) in rows.into_iter().enumerate() {
+                    let group = account.map_or(5, |account| chart_account_group(account).0);
+                    if section != Some(group) {
+                        chart_table_row(ui, &[widths.iter().sum()], &[], Some(CHART_SECTION_FILL), |_, ui| {
+                            ui.label(RichText::new(CHART_SECTIONS[group]).strong().color(INK));
+                        });
+                        section = Some(group);
+                    }
+                    let draft = account.is_some() && self.work.chart_drafts.contains_key(name);
+                    ui.push_id(("chart_account", name), |ui| {
+                        chart_table_row(ui, &widths, &[6, 7, 8], chart_stripe(index), |col, ui| {
+                            let open = match col {
+                                0 => chart_table_link(ui, name).on_hover_text(format!("View ledger: {name}")).clicked(),
+                                1 => { chart_table_text(ui, account.map_or("Unclassified", |a| &a.kind)); false }
+                                2 => { chart_table_text(ui, account.map_or("—", Account::reporting_class)); false }
+                                3 => {
+                                    let category = match account {
+                                        Some(a) if a.kind == "Revenue" => chart_sales_label(&a.sales_category),
+                                        _ => "—",
+                                    };
+                                    chart_table_text(ui, category);
+                                    false
+                                }
+                                4 => { chart_table_text(ui, if account.is_some_and(|a| a.cash) { "Yes" } else { "—" }); false }
+                                5 => {
+                                    chart_table_text(ui, match account {
+                                        Some(a) if a.active => "Active",
+                                        Some(_) => "Inactive",
+                                        None => "Unlisted",
+                                    });
+                                    false
+                                }
+                                 6 | 7 => chart_table_link(ui, RichText::new(money(if col == 6 { change } else { balance })).monospace())
+                                    .on_hover_text("View account ledger").clicked(),
+                                _ => {
+                                    if account.is_some() && ui.small_button(if draft { "Draft" } else { "Edit" })
+                                        .on_hover_text(if draft { "Resume unsaved changes" } else { "Edit account" }).clicked()
+                                    {
+                                        self.work.chart_form = Some(ChartForm::Edit(name.to_owned()));
+                                    }
+                                    false
+                                }
+                            };
+                            if open {
+                                self.work.chart_ledger = Some(name.to_owned());
+                                self.work.chart_split = None;
+                            }
+                        });
+                    });
+                }
+            });
+            ui.add_space(6.);
+            muted(ui, "Select an account name or balance to open its ledger. Invoice category mappings affect new invoice lines only.");
+        });
+    }
+
+    fn chart_new_account(&mut self, ui: &mut Ui) {
+        if ui.button("Back to accounts").clicked() {
+            self.work.chart_form = None;
+            return;
+        }
+        ui.add_space(6.);
+        card().show(ui, |ui| {
+            ui.label(RichText::new("New account").size(19.).strong());
+            muted(ui, "New accounts are active and start with no posted balance.");
+            ui.add_space(6.);
+            chart_name_field(ui, &mut self.work.new_account);
+            muted(ui, "Account type");
+            chart_kind_combo(ui, "account_kind", &mut self.work.new_account_kind);
+            if self.work.new_account_kind == "Revenue" {
+                muted(ui, "Invoice revenue category");
+                chart_sales_combo(ui, "new_account_sales_category", &mut self.work.new_account_category);
+            }
+            if self.work.new_account_kind == "Asset" {
+                ui.checkbox(&mut self.work.new_account_cash, "Cash / bank asset");
+            }
+            ui.add_space(6.);
+            if primary(ui, "Create account").clicked() {
+                self.create_chart_account();
+            }
+        });
+    }
+
+    fn create_chart_account(&mut self) {
+        let classification = match self.work.new_account_kind.as_str() {
+            "Revenue" => "Revenue",
+            "Expense" => "SG&A",
+            _ => "Other",
+        };
+        let account = Account {
+            name: self.work.new_account.trim().into(),
+            kind: self.work.new_account_kind.clone(),
+            cash: self.work.new_account_kind == "Asset" && self.work.new_account_cash,
+            active: true,
+            reporting_class: classification.into(),
+            sales_category: if self.work.new_account_kind == "Revenue" {
+                self.work.new_account_category.clone()
+            } else {
+                String::new()
+            },
+        };
+        self.commit(|data| {
+            if account.name.is_empty()
+                || data.ops.accounts.iter().any(|existing| existing.name == account.name)
+            {
+                return Err("Choose a unique account name".into());
+            }
+            if account.kind == "Revenue"
+                && !account.sales_category.is_empty()
+                && data.ops.accounts.iter().any(|existing| {
+                    existing.kind == "Revenue" && existing.active && existing.sales_category == account.sales_category
+                })
+            {
+                return Err("Only one active revenue account can own each invoice category".into());
+            }
+            data.ops.accounts.push(account);
+            data.log("Account added to chart");
+            Ok(())
+        });
+        if self.error.is_empty() {
+            self.work.new_account.clear();
+            self.work.new_account_category.clear();
+            self.work.new_account_cash = false;
+            self.work.chart_form = None;
+        }
+    }
+
+    fn chart_edit_account(&mut self, ui: &mut Ui, old_name: &str) {
+        let Some(saved) = self.d.ops.accounts.iter().find(|a| a.name == old_name).cloned() else {
+            self.work.chart_form = None;
+            return;
+        };
+        let mut draft = self.work.chart_drafts.get(old_name).cloned().unwrap_or_else(|| saved.clone());
+        let (mut save, mut discard, mut close) = (false, false, false);
+        ui.push_id(("chart_edit_account", old_name), |ui| {
+            card().show(ui, |ui| {
+                ui.label(RichText::new(format!("Edit {old_name}")).size(19.).strong());
+                muted(ui, "Changes are applied to the chart only after saving.");
+                ui.add_space(6.);
+                if Data::chart_name_is_fixed(old_name) {
+                    muted(ui, "This system account name is required for automatic posting or reporting.");
+                } else {
+                    chart_name_field(ui, &mut draft.name);
+                }
+                muted(ui, "Account type");
+                chart_kind_combo(ui, "kind", &mut draft.kind);
+                muted(ui, "Reporting class");
+                ComboBox::from_id_salt("class")
+                    .width(114.)
+                    .selected_text(draft.reporting_class())
+                    .show_ui(ui, |ui| {
+                        for class in ["Revenue", "COGS", "SG&A", "Other"] {
+                            ui.selectable_value(&mut draft.reporting_class, class.into(), class);
+                        }
+                    });
+                if draft.kind == "Revenue" {
+                    muted(ui, "Invoice revenue category");
+                    chart_sales_combo(ui, "sales", &mut draft.sales_category);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut draft.active, "Active");
+                    if draft.kind == "Asset" || draft.cash {
+                        ui.checkbox(&mut draft.cash, "Cash / bank asset");
+                    }
+                });
+                ui.add_space(6.);
+                let changed = chart_account_changed(&saved, &draft);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled_ui(changed, |ui| save = primary(ui, "Save changes").clicked());
+                    close = ui.button(if changed { "Keep draft" } else { "Back to accounts" }).clicked();
+                    if changed {
+                        discard = ui.button("Discard changes").clicked();
+                    }
+                });
+            });
+        });
+        if discard || !chart_account_changed(&saved, &draft) {
+            self.work.chart_drafts.remove(old_name);
+        } else {
+            self.work.chart_drafts.insert(old_name.to_owned(), draft.clone());
+        }
+        if save {
+            self.save_chart_account(old_name, draft);
+            close = self.error.is_empty();
+        }
+        if discard || close {
+            self.work.chart_form = None;
+            self.error.clear();
+        }
+    }
+
+    fn save_chart_account(&mut self, old_name: &str, mut account: Account) {
+        account.name = account.name.trim().to_string();
+        if account.kind != "Revenue" {
+            account.sales_category.clear();
+        }
+        let new_name = account.name.clone();
+        self.commit(|data| {
+            let index = data.ops.accounts.iter().position(|account| account.name == old_name)
+                .ok_or("Account no longer exists")?;
+            if account.cash && account.kind != "Asset" {
+                return Err("Only assets can be cash or bank accounts".into());
+            }
+            if account.kind == "Revenue"
+                && account.active
+                && !account.sales_category.is_empty()
+                && data.ops.accounts.iter().any(|other| {
+                    other.name != old_name && other.kind == "Revenue" && other.active
+                        && other.sales_category == account.sales_category
+                })
+            {
+                return Err("Only one active revenue account can own each invoice category".into());
+            }
+            data.rename_account(old_name, &new_name)?;
+            if account.reporting_class.is_empty() && account.kind == data.ops.accounts[index].kind {
+                account.reporting_class = data.ops.accounts[index].reporting_class.clone();
+            }
+            data.ops.accounts[index] = account;
+            data.log(format!("Chart of accounts updated: {new_name}"));
+            Ok(())
+        });
+        if self.error.is_empty() {
+            self.work.chart_drafts.remove(old_name);
+            for selection in [&mut self.work.account, &mut self.work.other_account, &mut self.work.category] {
+                if selection == old_name {
+                    *selection = new_name.clone();
+                }
+            }
+        }
+    }
+
+    fn chart_account_ledger(&mut self, ui: &mut Ui, account: &str) {
+        if ui.button("Back to accounts").clicked() {
+            self.work.chart_ledger = None;
+            self.work.chart_split = None;
+            return;
+        }
+        ui.heading(format!("{account} ledger"));
+        let balance = self.d.account(account, "0000", &self.to);
+        let change = self.d.account(account, &self.from, &self.to);
+        muted(ui, &format!("Net change: {} · Balance through {}: {} · Debit positive, credit negative", money(change), self.to, money(balance)));
+
+        if let Some((index, split)) = self.work.chart_split {
+            if let Some(entry) = self.d.journal.get(index).filter(|entry| {
+                split < entry.splits.len() && entry.date >= self.from && entry.date <= self.to
+                    && entry.splits.iter().any(|(name, _)| name == account)
+            }) {
+                let entry = entry.clone();
+                card().show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.heading(&entry.reference);
+                        muted(ui, &format!("{} · {}", entry.date, entry.journal));
+                        if ui.small_button("Close transaction").clicked() {
+                            self.work.chart_split = None;
+                        }
+                    });
+                    if !entry.memo.is_empty() {
+                        ui.label(&entry.memo);
+                    }
+                    ScrollArea::horizontal().id_salt("chart_transaction_splits").show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.;
+                        let mut widths = [52., 180., 108., 108.];
+                        chart_fill_width(ui, &mut widths, 1);
+                        chart_table_header(ui, &widths, ["Split", "Account", "Debit", "Credit"], &[2, 3]);
+                        for (i, (name, amount)) in entry.splits.iter().enumerate() {
+                            let fill = if i == split { Some(CHART_SECTION_FILL) } else { chart_stripe(i) };
+                            chart_table_row(ui, &widths, &[2, 3], fill, |col, ui| match col {
+                                0 => {
+                                    if ui.selectable_label(i == split, (i + 1).to_string()).clicked() {
+                                        self.work.chart_split = Some((index, i));
+                                    }
+                                }
+                                1 => chart_table_text(ui, name),
+                                _ => chart_debit_credit(ui, *amount, col == 3),
+                            });
+                        }
+                    });
+                    self.ledger_source_details_for_split(ui, index, self.work.chart_split.map(|(_, split)| split));
+                });
+            } else {
+                self.work.chart_split = None;
+            }
+        }
+
+        let rows = chart_ledger_rows(&self.d, account).into_iter().filter(|(index, _)| {
+            let date = &self.d.journal[*index].date;
+            date >= &self.from && date <= &self.to
+        }).collect::<Vec<_>>();
+        if rows.is_empty() {
+            muted(ui, "No journal entries are posted to this account in the selected period.");
+            return;
+        }
+        muted(ui, "Select a reference to inspect the posted transaction and its source.");
+        card().inner_margin(12).show(ui, |ui| {
+            ScrollArea::horizontal().id_salt(("chart_ledger", account)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                let mut widths = [100., 146., 160., 108., 108.];
+                chart_fill_width(ui, &mut widths, 2);
+                chart_table_header(ui, &widths, ["Date", "Reference", "Journal / memo", "Debit", "Credit"], &[3, 4]);
+                for (row, (index, split)) in rows.into_iter().enumerate() {
+                    ui.push_id((index, split), |ui| {
+                        let entry = &self.d.journal[index];
+                        let reference = if entry.reference.is_empty() { "Journal entry" } else { &entry.reference };
+                        chart_table_row(ui, &widths, &[3, 4], chart_stripe(row), |col, ui| match col {
+                            0 => chart_table_text(ui, &entry.date),
+                            1 => {
+                                let label = format!("{reference} · #{}", split + 1);
+                                if chart_table_link(ui, &label).on_hover_text(label).clicked() {
+                                    self.work.chart_split = Some((index, split));
+                                }
+                            }
+                            2 => chart_table_text(ui, &format!("{} · {}", entry.journal, entry.memo)),
+                            _ => chart_debit_credit(ui, entry.splits[split].1, col == 4),
+                        });
+                    });
+                }
+            });
+        });
+    }
+
+    pub(super) fn ledger_source_details(&self, ui: &mut Ui, index: usize) -> Option<crate::records::Target> {
+        self.render_ledger_source_details(ui, index, None)
+    }
+
+    fn ledger_source_details_for_split(&mut self, ui: &mut Ui, index: usize, split: Option<usize>) {
+        if let Some(target) = self.render_ledger_source_details(ui, index, split) {
+            self.open_record(target, false);
+        }
+    }
+
+    fn render_ledger_source_details(&self, ui: &mut Ui, index: usize, split: Option<usize>) -> Option<crate::records::Target> {
+        use crate::records::{self, Target};
+
+        let Some(source) = records::source(&self.d, index) else {
+            muted(ui, "No linked source document for this journal entry.");
+            return None;
+        };
+        let document = chart_source_document(&self.d, &source);
+        let mut open = None;
+        ui.horizontal_wrapped(|ui| {
+            let label = match source {
+                Target::Document(_) => "Open source invoice",
+                Target::Expense(_) => "Open source purchase",
+                _ => "Open source record",
+            };
+            if ui.link(label).clicked() {
+                open = Some(source.clone());
+            }
+            if let Some(document) = document.as_ref().filter(|document| **document != source) {
+                let label = match document {
+                    Target::Document(_) => "Open related invoice",
+                    _ => "Open related purchase",
+                };
+                if ui.link(label).clicked() {
+                    open = Some(document.clone());
                 }
             }
         });
-        CollapsingHeader::new("Current account balances").show(ui, |ui| {
-            for (name, kind, amount) in self.d.trial_balance("0000", &today()) {
-                ui.label(format!("{name} · {kind} · {}", money(amount)));
-            }
-        });
-        card().show(ui, |ui| {
-            ui.label(RichText::new("Accounts").size(19.).strong());
-            let account_filter = self.search.clone();
-            for (index, mut account) in self.d.ops.accounts.clone().into_iter().enumerate()
-                .filter(|(_, account)| crate::estimates::text_matches(&account_filter, &account.name))
-            {
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(TextEdit::singleline(&mut account.name).desired_width(170.));
-                    ComboBox::from_id_salt(("account_kind_page", index))
-                        .selected_text(&account.kind)
-                        .show_ui(ui, |ui| {
-                            for kind in ["Asset", "Contra asset", "Liability", "Equity", "Revenue", "Expense"] {
-                                ui.selectable_value(&mut account.kind, kind.into(), kind);
-                            }
-                        });
-                    ComboBox::from_id_salt(("account_class_page", index))
-                        .selected_text(account.reporting_class())
-                        .show_ui(ui, |ui| {
-                            for class in ["Revenue", "COGS", "SG&A", "Other"] {
-                                ui.selectable_value(&mut account.reporting_class, class.into(), class);
-                            }
-                        });
-                    if account.kind == "Revenue" {
-                        ComboBox::from_id_salt(("account_sales_page", index))
-                            .selected_text(if account.sales_category.is_empty() { "Unassigned" } else { &account.sales_category })
-                            .show_ui(ui, |ui| {
-                                for (value, label) in [
-                                    ("", "Unassigned"),
-                                    ("All", "All sales (fallback)"),
-                                    ("Labour", "Labour"),
-                                    ("Parts", "Parts"),
-                                    ("Fees", "Fees"),
-                                ] {
-                                    ui.selectable_value(&mut account.sales_category, value.into(), label);
-                                }
-                            });
-                    }
-                    ui.checkbox(&mut account.active, "Active");
-                    ui.checkbox(&mut account.cash, "Cash");
-                    if ui.small_button("Save").clicked() {
-                        let old_name = self.d.ops.accounts[index].name.clone();
-                        account.name = account.name.trim().to_string();
-                        let result = if account.name.is_empty() {
-                            Err("Account name cannot be empty".to_string())
-                        } else if self.d.ops.accounts.iter().enumerate().any(|(i, other)| i != index && other.name == account.name) {
-                            Err("Choose a unique account name".to_string())
-                        } else if account.cash && account.kind != "Asset" {
-                            Err("Only assets can be cash or bank accounts".to_string())
-                        } else if account.kind == "Revenue"
-                            && account.active
-                            && !account.sales_category.is_empty()
-                            && self.d.ops.accounts.iter().enumerate().any(|(i, other)| {
-                                i != index && other.kind == "Revenue" && other.active && other.sales_category == account.sales_category
-                            })
-                        {
-                            Err("Only one active revenue account can own each invoice category".to_string())
+        match document {
+            Some(Target::Document(id)) => {
+                if let Some((invoice, historical)) = chart_source_invoice(&self.d, index, id) {
+                    if !invoice.lines.is_empty() {
+                        muted(ui, if historical {
+                            "Invoice lines at posting"
                         } else {
-                            if account.kind != "Revenue" {
-                                account.sales_category.clear();
-                            }
-                            Ok(account)
-                        };
-                        match result {
-                            Ok(mut updated) => {
-                                let new_name = updated.name.clone();
-                                self.commit(|data| {
-                                    data.rename_account(&old_name, &new_name)?;
-                                    if updated.reporting_class.is_empty() && updated.kind == data.ops.accounts[index].kind {
-                                        updated.reporting_class = data.ops.accounts[index].reporting_class.clone();
-                                    }
-                                    data.ops.accounts[index] = updated;
-                                    data.log("Chart of accounts updated");
-                                    Ok(())
-                                });
-                                if self.error.is_empty() {
-                                    if self.work.account == old_name {
-                                        self.work.account = new_name.clone();
-                                    }
-                                    if self.work.category == old_name {
-                                        self.work.category = new_name;
-                                    }
-                                }
-                            }
-                            Err(error) => self.error = error,
+                            "Current invoice lines"
+                        });
+                        for (i, line) in invoice.lines.iter().enumerate() {
+                            ui.label(format!("{}. {} · {} × {} · {}",
+                                i + 1, line.description, line.qty, money(line.price), money(line.net())));
                         }
+                    } else {
+                        muted(ui, "No invoice lines available.");
                     }
-                });
-                ui.separator();
+                }
             }
-            muted(ui, "Revenue-category mappings route new invoice lines. Existing posted invoices retain their original allocations.");
-        });
+            Some(Target::Expense(id)) => {
+                let mut lines = self.d.ops.purchase_lines.iter().filter(|line| line.expense == id).peekable();
+                if lines.peek().is_none() {
+                    if let Some(expense) = self.d.expenses.iter().find(|expense| expense.id == id) {
+                        muted(ui, "Purchase recorded without separate lines");
+                        ui.label(format!("{} · {}", expense.memo, money(expense.net)));
+                    }
+                }
+                let matched = split.filter(|split| chart_purchase_split_matches(&self.d, index, *split, id));
+                for (i, line) in lines.enumerate() {
+                    if i == 0 {
+                        muted(ui, "Linked purchase lines (before tax)");
+                    }
+                    let text = format!("{}. {} · {} · {}", i + 1, line.description, line.category, money(line.net));
+                    if matched == Some(i) {
+                        ui.label(RichText::new(format!("{text} · Selected split")).strong());
+                    } else {
+                        ui.label(text);
+                    }
+                }
+            }
+            _ => {}
+        }
+        open
     }
 
     fn shared_access(&mut self, ui: &mut Ui) {
@@ -4345,6 +4802,475 @@ impl ShopApp {
         }
     }
 }
+const CHART_SECTIONS: [&str; 6] = [
+    "Balance sheet",
+    "Revenue",
+    "Expense: COGS",
+    "Expense: SG&A",
+    "Other expenses",
+    "Unclassified",
+];
+const CHART_SECTION_FILL: Color32 = Color32::from_rgb(229, 239, 233);
+
+fn chart_stripe(index: usize) -> Option<Color32> {
+    (index % 2 == 0).then_some(Color32::from_rgb(246, 249, 247))
+}
+
+fn chart_fill_width(ui: &Ui, widths: &mut [f32], flex: usize) {
+    widths[flex] += (ui.available_width() - widths.iter().sum::<f32>()).max(0.);
+}
+
+fn chart_table_row(
+    ui: &mut Ui,
+    widths: &[f32],
+    right_aligned: &[usize],
+    fill: Option<Color32>,
+    mut cell: impl FnMut(usize, &mut Ui),
+) {
+    let height = 25.;
+    let (row, _) = ui.allocate_exact_size(vec2(widths.iter().sum(), height), Sense::hover());
+    if !ui.is_rect_visible(row) {
+        return;
+    }
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(row, 0., fill);
+    }
+    let mut left = row.left();
+    for (col, &width) in widths.iter().enumerate() {
+        let rect = Rect::from_min_size(pos2(left + 6., row.top()), vec2(width - 12., height));
+        let layout = if right_aligned.contains(&col) {
+            Layout::right_to_left(Align::Center)
+        } else {
+            Layout::left_to_right(Align::Center)
+        };
+        let mut child = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
+        child.spacing_mut().interact_size.y = 20.;
+        child.set_clip_rect(ui.clip_rect().intersect(rect));
+        cell(col, &mut child);
+        left += width;
+    }
+}
+
+fn chart_table_header<const N: usize>(ui: &mut Ui, widths: &[f32; N], labels: [&str; N], right: &[usize]) {
+    chart_table_row(ui, widths, right, Some(BORDER), |col, ui| {
+        ui.add(Label::new(RichText::new(labels[col]).color(INK).size(12.).strong()).truncate());
+    });
+}
+
+fn chart_table_text(ui: &mut Ui, value: &str) {
+    ui.add(Label::new(RichText::new(value).size(13.)).truncate());
+}
+
+fn chart_table_link(ui: &mut Ui, text: impl Into<RichText>) -> Response {
+    ui.add(Label::new(text.into().color(GREEN).size(13.).underline()).truncate().sense(Sense::click()))
+        .on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn chart_balances<'a>(data: &'a Data, from: &str, through: &str) -> BTreeMap<&'a str, (i64, i64)> {
+    let mut balances: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
+    for entry in &data.journal {
+        let through_end = entry.date.as_str() >= "0000" && entry.date.as_str() <= through;
+        for (name, amount) in &entry.splits {
+            let (change, balance) = balances.entry(name.as_str()).or_default();
+            if through_end {
+                *balance += amount;
+                if entry.date.as_str() >= from {
+                    *change += amount;
+                }
+            }
+        }
+    }
+    balances
+}
+
+fn chart_name_field(ui: &mut Ui, name: &mut String) {
+    muted(ui, "Account name");
+    ui.add(TextEdit::singleline(name).id_salt("name").desired_width(ui.available_width().min(360.)));
+}
+
+fn chart_kind_combo(ui: &mut Ui, id: &str, value: &mut String) {
+    ComboBox::from_id_salt(id).width(114.).selected_text(value.as_str()).show_ui(ui, |ui| {
+        for kind in ["Asset", "Contra asset", "Liability", "Equity", "Revenue", "Expense"] {
+            ui.selectable_value(value, kind.into(), kind);
+        }
+    });
+}
+
+const CHART_SALES_CATEGORIES: [(&str, &str); 5] = [
+    ("", "Unassigned"),
+    ("All", "All sales (fallback)"),
+    ("Labour", "Labour"),
+    ("Parts", "Parts"),
+    ("Fees", "Fees"),
+];
+
+fn chart_sales_label(value: &str) -> &str {
+    CHART_SALES_CATEGORIES.iter().find(|(key, _)| *key == value).map_or(value, |(_, label)| *label)
+}
+
+fn chart_sales_combo(ui: &mut Ui, id: &str, value: &mut String) {
+    ComboBox::from_id_salt(id).width(140.).selected_text(chart_sales_label(value)).show_ui(ui, |ui| {
+        for (key, label) in CHART_SALES_CATEGORIES {
+            ui.selectable_value(value, key.into(), label);
+        }
+    });
+}
+
+fn chart_account_group(account: &Account) -> (usize, usize) {
+    match account.kind.as_str() {
+        "Asset" => (0, 0),
+        "Contra asset" => (0, 1),
+        "Liability" => (0, 2),
+        "Equity" => (0, 3),
+        "Revenue" => (1, 0),
+        "Expense" => match account.reporting_class() {
+            "COGS" => (2, 0),
+            "SG&A" => (3, 0),
+            _ => (4, 0),
+        },
+        _ => (5, 0),
+    }
+}
+
+fn chart_account_changed(saved: &Account, draft: &Account) -> bool {
+    saved.name != draft.name || saved.kind != draft.kind || saved.active != draft.active
+        || saved.cash != draft.cash || saved.reporting_class != draft.reporting_class
+        || saved.sales_category != draft.sales_category
+}
+
+fn chart_ledger_rows(data: &Data, account: &str) -> Vec<(usize, usize)> {
+    let mut rows = Vec::new();
+    for (index, entry) in data.journal.iter().enumerate() {
+        for (split, (name, amount)) in entry.splits.iter().enumerate() {
+            if name == account && *amount != 0 {
+                rows.push((index, split));
+            }
+        }
+    }
+    rows.sort_by(|&(a, a_split), &(b, b_split)| {
+        data.journal[b].date.cmp(&data.journal[a].date)
+            .then_with(|| b.cmp(&a))
+            .then_with(|| a_split.cmp(&b_split))
+    });
+    rows
+}
+
+fn chart_debit_credit(ui: &mut Ui, amount: i64, credit: bool) {
+    if (credit && amount < 0) || (!credit && amount > 0) {
+        ui.add(Label::new(RichText::new(money(amount.saturating_abs())).size(13.).monospace()).truncate());
+    }
+}
+
+fn chart_source_document(data: &Data, source: &crate::records::Target) -> Option<crate::records::Target> {
+    use crate::records::Target;
+
+    match source {
+        Target::Document(_) | Target::Expense(_) => Some(source.clone()),
+        Target::Stored(group, key) => {
+            let id: u64 = key.strip_prefix("id:")?.parse().ok()?;
+            match group.as_str() {
+                "ops.invoice_corrections" => data.ops.invoice_corrections.iter()
+                    .find(|correction| correction.id == id)
+                    .map(|correction| Target::Document(correction.invoice)),
+                "ops.credits" => data.ops.credits.iter().find(|credit| credit.id == id)
+                    .map(|credit| Target::Document(credit.invoice)),
+                "ops.vendor_credits" => data.ops.vendor_credits.iter().find(|credit| credit.id == id)
+                    .map(|credit| Target::Expense(credit.expense)),
+                "ops.interest" => data.ops.interest.iter().find(|entry| entry.id == id)
+                    .map(|entry| Target::Document(entry.invoice)),
+                "ops.deposits" => data.ops.deposits.iter().find(|deposit| deposit.id == id)
+                    .and_then(|deposit| deposit.correction_invoice).map(Target::Document),
+                "ops.refunds" => {
+                    let refund = data.ops.refunds.iter().find(|refund| refund.id == id)?;
+                    match refund.kind.as_str() {
+                        "Credit" => data.ops.credits.iter().find(|credit| credit.id == refund.source)
+                            .map(|credit| Target::Document(credit.invoice)),
+                        "Deposit" => data.ops.deposits.iter().find(|deposit| deposit.id == refund.source)
+                            .and_then(|deposit| deposit.correction_invoice).map(Target::Document),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }.filter(|target| match target {
+        Target::Document(id) => data.invoices.iter().any(|invoice| invoice.id == *id),
+        Target::Expense(id) => data.expenses.iter().any(|expense| expense.id == *id),
+        _ => false,
+    })
+}
+
+fn chart_source_invoice(data: &Data, index: usize, id: u64) -> Option<(&Invoice, bool)> {
+    let invoice = data.invoices.iter().find(|invoice| invoice.id == id)?;
+    let entry = data.journal.get(index)?;
+    if let Some(correction) = data.invoice_correction_source(&entry.reference) {
+        return if entry.reference == correction.credit_memo {
+            Some((&correction.before, true))
+        } else if entry.reference == correction.replacement {
+            Some((&correction.after, true))
+        } else {
+            None // Fund movements have no sale lines of their own.
+        };
+    }
+    if entry.reference == invoice.number {
+        let action = if entry.memo.starts_with("Invoice ·") {
+            Some(("Invoice ·", "Posted"))
+        } else if entry.memo.starts_with("Corrected invoice") {
+            Some(("Corrected invoice", "Corrected"))
+        } else if entry.memo.starts_with("Reversal ·") {
+            Some(("Reversal ·", "Voided"))
+        } else {
+            None
+        };
+        if let Some((memo_prefix, event_action)) = action {
+            let events = data.ops.invoice_events.iter()
+                .filter(|event| event.invoice == id && event.action == event_action && event.correction.is_none());
+            let postings = data.journal.iter().filter(|other| {
+                other.reference == invoice.number && other.memo.starts_with(memo_prefix)
+            });
+            // A legacy invoice may predate event capture; don't guess if counts differ.
+            if events.clone().count() == postings.count() {
+                let ordinal = data.journal[..index].iter().filter(|other| {
+                    other.reference == invoice.number && other.memo.starts_with(memo_prefix)
+                }).count();
+                if let Some(event) = events.clone().nth(ordinal) {
+                    return Some((&event.snapshot, true));
+                }
+            }
+        }
+        if entry.memo.starts_with("Invoice correction reversal") {
+            let corrections = data.ops.invoice_events.iter()
+                .filter(|event| event.invoice == id && event.action == "Corrected" && event.correction.is_none());
+            let reversals = |other: &&Entry| other.reference == invoice.number
+                && other.memo.starts_with("Invoice correction reversal");
+            if corrections.clone().count() == data.journal.iter().filter(reversals).count() {
+                let ordinal = data.journal[..index].iter().filter(reversals).count();
+                let previous = if ordinal == 0 {
+                    data.ops.invoice_events.iter().find(|event| event.invoice == id && event.action == "Posted")
+                } else {
+                    corrections.clone().nth(ordinal - 1)
+                };
+                if let Some(event) = previous {
+                    return Some((&event.snapshot, true));
+                }
+            }
+        }
+    }
+    Some((invoice, false))
+}
+
+fn chart_purchase_split_matches(data: &Data, index: usize, split: usize, id: u64) -> bool {
+    let Some(entry) = data.journal.get(index) else { return false };
+    let Some(expense) = data.expenses.iter().find(|expense| expense.id == id) else { return false };
+    if entry.reference != format!("EXP-{id}") || entry.journal != "Purchases" || entry.memo != expense.vendor {
+        return false;
+    }
+    let Some(line) = data.ops.purchase_lines.iter().filter(|line| line.expense == id).nth(split) else { return false };
+    let itc = (i128::from(line.hst) * i128::from(line.claimable) + 50) / 100;
+    entry.splits.get(split).is_some_and(|(account, amount)| {
+        account == &line.category && i128::from(*amount) == i128::from(line.net) + i128::from(line.hst) - itc
+    })
+}
+
+#[cfg(test)]
+mod chart_tests {
+    use super::*;
+
+    #[test]
+    fn chart_sorts_new_and_reclassified_accounts_into_the_right_sections() {
+        let make = |name: &str, kind: &str, class: &str| Account {
+            name: name.into(),
+            kind: kind.into(),
+            reporting_class: class.into(),
+            ..Account::default()
+        };
+        let mut accounts = vec![
+            make("Rent", "Expense", "SG&A"),
+            make("Sales", "Revenue", ""),
+            make("Parts & supplies", "Expense", ""),
+            make("Bank", "Asset", ""),
+            make("Consumables", "Expense", "COGS"),
+        ];
+        let ordered_names = |accounts: &mut Vec<Account>| {
+            accounts.sort_by_cached_key(|a| (chart_account_group(a), a.name.to_lowercase()));
+            accounts.iter().map(|a| a.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ordered_names(&mut accounts),
+            ["Bank", "Sales", "Consumables", "Parts & supplies", "Rent"]
+        );
+        accounts[2].reporting_class = "SG&A".into();
+        assert_eq!(
+            ordered_names(&mut accounts),
+            ["Bank", "Sales", "Parts & supplies", "Consumables", "Rent"]
+        );
+    }
+
+    #[test]
+    fn chart_drafts_and_drilldown_round_trip_in_workspace_state() {
+        let mut work = WorkState::default();
+        let mut draft = Account { name: "Renamed account".into(), ..Default::default() };
+        draft.reporting_class = "COGS".into();
+        work.chart_drafts.insert("Previous name".into(), draft);
+        work.chart_form = Some(ChartForm::Edit("Previous name".into()));
+        work.chart_ledger = Some("Previous name".into());
+        work.chart_split = Some((3, 1));
+
+        let mut restored = WorkState::default();
+        restored.restore_view(&work.view());
+        assert_eq!(restored.chart_drafts["Previous name"].name, "Renamed account");
+        assert_eq!(restored.chart_drafts["Previous name"].reporting_class, "COGS");
+        assert!(matches!(restored.chart_form, Some(ChartForm::Edit(name)) if name == "Previous name"));
+        assert_eq!(restored.chart_ledger.as_deref(), Some("Previous name"));
+        assert_eq!(restored.chart_split, Some((3, 1)));
+    }
+
+    #[test]
+    fn chart_table_keeps_read_values_and_links_when_edit_drafts_exist() {
+        fn render(ctx: &Context, app: &mut ShopApp, events: Vec<Event>) -> FullOutput {
+            ctx.run(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100., 720.))),
+                events,
+                ..Default::default()
+            }, |ctx| {
+                CentralPanel::default().show(ctx, |ui| app.chart_of_accounts_editor(ui));
+            })
+        }
+        fn label(output: &FullOutput, value: &str) -> Option<Rect> {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.job.text == value => {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()))
+                }
+                _ => None,
+            })
+        }
+        fn click(ctx: &Context, app: &mut ShopApp, pos: Pos2) {
+            render(ctx, app, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                render(ctx, app, vec![Event::PointerButton {
+                    pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+                }]);
+            }
+        }
+
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        app.d = Data::default();
+        app.d.ops.accounts = vec![Account {
+            name: "Sample revenue".into(), kind: "Revenue".into(), active: true,
+            ..Default::default()
+        }];
+        app.from = "2026-02-01".into();
+        app.to = "2026-02-28".into();
+        app.d.journal = vec![Entry {
+            date: app.from.clone(), journal: "Sales".into(), reference: "SAMPLE".into(),
+            memo: "Sample transaction".into(), splits: vec![("Sample revenue".into(), -12345)],
+        }, Entry {
+            date: "2026-01-31".into(), journal: "Sales".into(), reference: "OPENING".into(),
+            memo: String::new(), splits: vec![("Sample revenue".into(), -5000)],
+        }, Entry {
+            date: "2026-03-01".into(), journal: "Sales".into(), reference: "FUTURE".into(),
+            memo: String::new(), splits: vec![("Sample revenue".into(), -8000)],
+        }];
+        render(&ctx, &mut app, vec![]);
+        let output = render(&ctx, &mut app, vec![]);
+        let amount = label(&output, &money(-17345)).unwrap();
+        let balance_header = label(&output, "Balance at End Date").unwrap();
+        assert!((balance_header.right() - amount.right()).abs() <= 1., "header: {balance_header:?}, amount: {amount:?}");
+        let change = label(&output, &money(-12345)).unwrap();
+        assert!((label(&output, "Net Change").unwrap().right() - change.right()).abs() <= 1.);
+        assert!(label(&output, "Cash / bank").is_some());
+        assert!(label(&output, "Account name").is_none());
+
+        click(&ctx, &mut app, label(&output, "Edit").unwrap().center());
+        assert!(matches!(&app.work.chart_form, Some(ChartForm::Edit(name)) if name == "Sample revenue"));
+        let mut draft = app.d.ops.accounts[0].clone();
+        draft.name = "Draft name".into();
+        app.work.chart_drafts.insert("Sample revenue".into(), draft);
+        let output = render(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label(&output, "Keep draft").unwrap().center());
+        assert!(app.work.chart_form.is_none());
+
+        let output = render(&ctx, &mut app, vec![]);
+        assert!(label(&output, "Draft").is_some());
+        assert!(label(&output, "Draft name").is_none());
+        click(&ctx, &mut app, label(&output, "Sample revenue").unwrap().center());
+        assert_eq!(app.work.chart_ledger.as_deref(), Some("Sample revenue"));
+        let output = render(&ctx, &mut app, vec![]);
+        assert!(label(&output, "OPENING · #1").is_none());
+        assert!(label(&output, "FUTURE · #1").is_none());
+        click(&ctx, &mut app, label(&output, "SAMPLE · #1").unwrap().center());
+        assert_eq!(app.work.chart_split, Some((0, 0)));
+        assert!(app.work.chart_drafts.contains_key("Sample revenue"));
+    }
+
+    #[test]
+    fn chart_edits_survive_serialization_and_normalization() {
+        let mut data = Data::default();
+        data.rename_account("Parts revenue", "Component revenue").unwrap();
+        assert!(data.rename_account("Accounts receivable", "Trade debtors").is_err());
+        data.ops.accounts.iter_mut().find(|a| a.name == "Service revenue").unwrap().sales_category.clear();
+        let saved = serde_json::to_value(&data).unwrap();
+        let mut loaded: Data = serde_json::from_value(saved.clone()).unwrap();
+        loaded.normalize();
+        assert!(!loaded.ops.accounts.iter().any(|a| a.name == "Parts revenue"));
+        assert!(loaded.ops.accounts.iter().any(|a| a.name == "Component revenue" && a.sales_category == "Parts"));
+        assert!(loaded.ops.accounts.iter().any(|a| a.name == "Service revenue" && a.sales_category.is_empty()));
+
+        let mut legacy = saved;
+        let legacy_service = legacy["ops"]["accounts"].as_array_mut().unwrap().iter_mut()
+            .find(|a| a["name"] == "Service revenue").unwrap();
+        legacy_service.as_object_mut().unwrap().remove("sales_category");
+        let mut legacy: Data = serde_json::from_value(legacy).unwrap();
+        legacy.normalize();
+        assert!(legacy.ops.accounts.iter().any(|a| a.name == "Service revenue" && a.sales_category == "All"));
+    }
+
+    #[test]
+    fn chart_ledger_keeps_each_matching_split_and_exact_purchase_lines() {
+        let mut data = Data::default();
+        let vendor = "Brake supplier";
+        let id = data.book_purchase(
+            Expense {
+                id: 0, vendor: vendor.into(), category: "Parts & supplies".into(),
+                date: "2026-01-02".into(), due: "2026-01-02".into(), net: 0, hst: 0,
+                claimable: 100, paid: false, memo: String::new(), voided: false,
+            },
+            ["Pads", "Rotors"].into_iter().map(|description| PurchaseLine {
+                description: description.into(), category: "Parts & supplies".into(), net: 10_000,
+                hst: 1_300, claimable: 50, ..Default::default()
+            }).collect(),
+            "Bank account",
+        ).unwrap();
+        data.pay_bill(id, 5000, "Bank account", "2026-01-03").unwrap();
+        assert_eq!(chart_ledger_rows(&data, "Parts & supplies"), vec![(0, 0), (0, 1)]);
+        assert_eq!(chart_ledger_rows(&data, "Accounts payable"), vec![(1, 0), (0, 3)]);
+        assert!(chart_purchase_split_matches(&data, 0, 1, id));
+        assert!(!chart_purchase_split_matches(&data, 0, 2, id));
+        assert!(!chart_purchase_split_matches(&data, 1, 0, id));
+        assert_eq!(crate::records::source(&data, 1), Some(crate::records::Target::Expense(id)));
+    }
+
+    #[test]
+    fn chart_invoice_source_prefers_the_posted_snapshot() {
+        let mut data = Data::demo();
+        let mut invoice = data.invoices[0].clone();
+        invoice.number = "CHART-SOURCE".into();
+        invoice.status = "Posted".into();
+        invoice.lines[0].description = "Original line".into();
+        let index = data.journal.len();
+        data.issue(invoice).unwrap();
+        let current = data.invoices.last_mut().unwrap();
+        current.lines[0].description = "Different current line".into();
+        let id = current.id;
+        let (source, historical) = chart_source_invoice(&data, index, id).unwrap();
+        assert!(historical);
+        assert_eq!(source.lines[0].description, "Original line");
+        assert_eq!(crate::records::source(&data, index), Some(crate::records::Target::Document(id)));
+    }
+}
+
 fn safe_filename(s: &str) -> String {
     s.chars()
         .map(|c| {
@@ -4434,7 +5360,7 @@ fn key_label(s: &str) -> &str {
 }
 impl ShopApp {
     pub(super) fn invoice_package_tools(&mut self, ui: &mut Ui) {
-        CollapsingHeader::new("Packages & parts markup").show(ui, |ui| {
+        CollapsingHeader::new("Save as service package").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add(
                     TextEdit::singleline(&mut self.work.invoice_number)
@@ -4462,33 +5388,6 @@ impl ShopApp {
                             });
                         }
                         Err(e) => self.error = e,
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Part cost $");
-                ui.add(TextEdit::singleline(&mut self.work.markup_cost).desired_width(100.));
-                ui.label("Markup %");
-                ui.add(TextEdit::singleline(&mut self.work.markup_percent).desired_width(80.));
-                if ui.button("Add marked-up part").clicked() {
-                    match (
-                        cents(&self.work.markup_cost),
-                        cents(&self.work.markup_percent),
-                    ) {
-                        (Ok(cost), Ok(bps)) if cost >= 0 && bps >= 0 && bps <= 100000 => {
-                            let price = cost + ((cost as i128 * bps as i128 + 5000) / 10000) as i64;
-                            self.lines.push(EditLine {
-                                desc: "Part — add description".into(),
-                                category: "Parts".into(),
-                                qty: 1,
-                                price: format!("{:.2}", price as f64 / 100.),
-                                taxable: true,
-                                hours: "0".into(),
-                                employee: String::new(),
-                                billed_hours_override: false,
-                            });
-                        }
-                        _ => self.error = "Enter a valid cost and markup".into(),
                     }
                 }
             });

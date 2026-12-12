@@ -1396,7 +1396,7 @@ mod tests {
         app.search = reference.clone();
         frame(&mut app, &ctx, vec![], 1);
         let out = frame(&mut app, &ctx, vec![], 1);
-        let pos = text_position(&out, &format!("{reference}   ·"));
+        let pos = text_position(&out, &reference);
         click(&mut app, &ctx, pos, 1);
         assert_eq!(app.selected, id);
         assert_eq!(app.dialog, "detail");
@@ -1412,6 +1412,27 @@ mod tests {
             ],
         });
         app.invalidate_record_search();
+        app.page = 7;
+        // Before expanding the row, a split account remains searchable but is not rendered.
+        app.search = "Manual test Owner contrib*".into();
+        frame(&mut app, &ctx, vec![], 1);
+        let out = frame(&mut app, &ctx, vec![], 1);
+        let reference_pos = text_position(&out, "Manual opening");
+        let entry_pos = text_position(&out, "Entry");
+        assert!(entry_pos.x > reference_pos.x);
+        assert!((entry_pos.y - reference_pos.y).abs() < 4., "{entry_pos:?} vs {reference_pos:?}");
+        assert!(!out.shapes.iter().any(|shape| matches!(
+            &shape.shape, Shape::Text(t) if t.galley.job.text == "Owner contributions"
+        )));
+        let split_toggle = out.shapes.iter().find_map(|shape| match &shape.shape {
+            Shape::Text(t) if t.galley.job.text == "+" => Some(t.pos + t.galley.size() * 0.5),
+            _ => None,
+        }).expect("split toggle");
+        click(&mut app, &ctx, split_toggle, 1);
+        let out = frame(&mut app, &ctx, vec![], 1);
+        assert!(text_position(&out, "Owner contributions").y > reference_pos.y);
+        click(&mut app, &ctx, text_position(&out, "Entry"), 1);
+        assert_eq!(app.record, Some(Target::Journal(index)));
         app.open_journal_source(index);
         assert_eq!(app.record, Some(Target::Journal(index)));
         let out = frame(&mut app, &ctx, vec![], 4);

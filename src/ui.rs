@@ -4,6 +4,9 @@ mod operations_ui;
 use chrono::{Datelike, Local, NaiveDate};
 use eframe::egui::*;
 use operations_ui::WorkState;
+#[path = "reporting_ui.rs"]
+mod reporting_ui;
+use reporting_ui::{margin_text, Matrix, Period};
 #[path = "invoice_ui.rs"]
 mod invoice_ui;
 use invoice_ui::WorkflowState;
@@ -122,8 +125,8 @@ impl ShopApp {
         style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
         style.visuals.widgets.hovered.bg_fill = PALE;
         style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, GREEN);
-        style.visuals.selection.bg_fill = GREEN;
-        style.visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+        style.visuals.selection.bg_fill = PALE;
+        style.visuals.selection.stroke = Stroke::new(1.0_f32, GREEN);
         style.spacing.item_spacing = vec2(10., 10.);
         style.spacing.button_padding = vec2(14., 9.);
         style.spacing.interact_size.y = 36.;
@@ -473,39 +476,7 @@ impl ShopApp {
             }
             std::fs::write(self.output().join("hst-working-paper.csv"), rows)
                 .map_err(|e| e.to_string())?;
-            let mut text = String::from(
-                "Month,Revenue cents,Costs cents,Net profit cents,Net margin percent\r\n",
-            );
-            let mut month = NaiveDate::parse_from_str(&self.from, "%Y-%m-%d")
-                .unwrap()
-                .with_day(1)
-                .unwrap();
-            let end = NaiveDate::parse_from_str(&self.to, "%Y-%m-%d").unwrap();
-            let mut count = 0;
-            while month <= end && count < 360 {
-                let first = month.to_string().max(self.from.clone());
-                let last = format!("{}-31", month.format("%Y-%m")).min(self.to.clone());
-                let r = self.d.revenue(&first, &last);
-                let c = self.cost(&first, &last);
-                text.push_str(&format!(
-                    "{},{},{},{},{}\r\n",
-                    month.format("%Y-%m"),
-                    r,
-                    c,
-                    r - c,
-                    if r > 0 {
-                        format!("{:.2}", (r - c) as f64 / r as f64 * 100.)
-                    } else {
-                        String::new()
-                    }
-                ));
-                month = if month.month() == 12 {
-                    NaiveDate::from_ymd_opt(month.year() + 1, 1, 1).unwrap()
-                } else {
-                    NaiveDate::from_ymd_opt(month.year(), month.month() + 1, 1).unwrap()
-                };
-                count += 1;
-            }
+            let text = self.monthly_kpis_csv();
             std::fs::write(self.output().join("monthly-kpis.csv"), text)
                 .map_err(|e| e.to_string())?;
             Ok(())
@@ -588,9 +559,10 @@ impl ShopApp {
             "+  New invoice",
         );
         self.dashboard_quote_shortcuts(ui);
-        let from = format!("{}-01", Local::now().format("%Y-%m"));
-        let rev = self.d.revenue(&from, &today());
-        let cost = self.cost(&from, &today());
+        let to = today();
+        let from = format!("{}-01", &to[..7]);
+        let month = Period::new("Month to date", &from, &to);
+        let profit = Matrix::new(&self.d, &[month], false).totals[0];
         let outstanding = self
             .d
             .invoices
@@ -610,12 +582,7 @@ impl ShopApp {
             .iter()
             .filter(|i| self.d.balance(i) > 0)
             .count();
-        let margin = if rev > 0 {
-            (rev - cost) as f64 / rev as f64 * 100.
-        } else {
-            0.
-        };
-        ui.columns(4, |cols| {
+        ui.columns(3, |cols| {
             metric(
                 &mut cols[0],
                 "OUTSTANDING",
@@ -627,28 +594,40 @@ impl ShopApp {
             metric(
                 &mut cols[1],
                 "REVENUE THIS MONTH",
-                &money(rev),
-                "Invoiced revenue · before HST",
+                &money(profit.revenue()),
+                "All posted revenue before HST",
                 "↗",
                 GREEN,
             );
             metric(
                 &mut cols[2],
                 "COSTS THIS MONTH",
-                &money(cost),
-                "Operating expenses · net of ITCs",
+                &money(profit.costs()),
+                "COGS and expenses, net of recoverable HST",
                 "↘",
                 ORANGE,
             );
-            metric(
-                &mut cols[3],
-                "NET PROFIT MARGIN",
-                &format!("{margin:.1}%"),
-                &format!("{} net profit", money(rev - cost)),
-                "%",
-                GREEN,
-            );
         });
+        ui.add_space(10.);
+        ui.columns(3, |cols| {
+            for (col, (label, amount, margin)) in cols.iter_mut().zip([
+                ("GROSS MARGIN", profit.gross(), profit.gross_margin()),
+                ("OPERATING MARGIN", profit.operating(), profit.operating_margin()),
+                ("NET MARGIN", profit.net(), profit.net_margin()),
+            ]) {
+                metric(
+                    col,
+                    label,
+                    &margin_text(margin),
+                    &format!("{} profit", money(amount)),
+                    "%",
+                    if amount < 0 { ORANGE } else { GREEN },
+                );
+            }
+        });
+        if ui.link("Analyze this month's margins in Profit & Loss  →").clicked() {
+            self.open_pnl_period(from, to, 0);
+        }
         ui.add_space(22.);
         let width = ui.available_width();
         ui.horizontal_top(|ui| {
@@ -788,33 +767,21 @@ impl ShopApp {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 170.), Sense::hover());
         let p = ui.painter();
         let plot = Rect::from_min_max(r.min + vec2(58., 12.), r.max - vec2(10., 27.));
-        let mut values = vec![];
         let now = Local::now().date_naive();
-        for n in (0..6).rev() {
-            let mut year = now.year();
-            let mut month = now.month() as i32 - n;
-            while month <= 0 {
-                month += 12;
-                year -= 1;
-            }
-            let f = format!("{year}-{month:02}-01");
-            let t = format!("{year}-{month:02}-31");
-            let date = NaiveDate::from_ymd_opt(year, month as u32, 1).unwrap();
-            values.push((
-                date.format("%b").to_string(),
-                self.d.revenue(&f, &t),
-                self.cost(&f, &t),
-            ));
-        }
-        let max = values
+        let first = now.with_day(1).unwrap().checked_sub_months(chrono::Months::new(5)).unwrap();
+        let months = Period::new("", &first.to_string(), &now.to_string()).months();
+        let values = Matrix::new(&self.d, &months, false).totals;
+        let high = values
             .iter()
-            .map(|v| v.1.max(v.2))
+            .map(|v| v.revenue().max(v.costs()))
             .max()
-            .unwrap_or(1)
-            .max(10000) as f32
-            * 1.25;
+            .unwrap_or_default()
+            .max(10_000) as f32 * 1.25;
+        let low = values.iter().map(|v| v.revenue().min(v.costs())).min().unwrap_or_default().min(0) as f32 * 1.25;
+        let y_for = |amount: f32| plot.bottom() - plot.height() * (amount - low) / (high - low);
         for n in 0..4 {
-            let y = plot.bottom() - plot.height() * n as f32 / 3.;
+            let amount = low + (high - low) * n as f32 / 3.;
+            let y = y_for(amount);
             p.line_segment(
                 [pos2(plot.left(), y), pos2(plot.right(), y)],
                 Stroke::new(1.0_f32, BORDER),
@@ -822,24 +789,24 @@ impl ShopApp {
             p.text(
                 pos2(plot.left() - 10., y),
                 Align2::RIGHT_CENTER,
-                format!("${:.1}k", max * n as f32 / 3. / 100000.),
+                format!("${:.1}k", amount / 100_000.),
                 FontId::proportional(11.),
                 MUTED,
             );
         }
         let group = plot.width() / 6.;
-        for (k, (label, rev, cost)) in values.iter().enumerate() {
+        for (k, (month, value)) in months.iter().zip(values).enumerate() {
             let x = plot.left() + group * (k as f32 + 0.5);
             let bw = (group * 0.24).min(21.);
             for (dx, n, color) in [
-                (-bw - 2., *rev, GREEN),
-                (2., *cost, Color32::from_rgb(193, 210, 181)),
+                (-bw - 2., value.revenue(), GREEN),
+                (2., value.costs(), Color32::from_rgb(193, 210, 181)),
             ] {
-                let h = (n as f32 / max * plot.height()).max(0.);
+                let (zero, value) = (y_for(0.), y_for(n as f32));
                 p.rect_filled(
                     Rect::from_min_max(
-                        pos2(x + dx, plot.bottom() - h),
-                        pos2(x + dx + bw, plot.bottom()),
+                        pos2(x + dx, value.min(zero)),
+                        pos2(x + dx + bw, value.max(zero)),
                     ),
                     3.,
                     color,
@@ -848,7 +815,7 @@ impl ShopApp {
             p.text(
                 pos2(x, plot.bottom() + 18.),
                 Align2::CENTER_CENTER,
-                label,
+                month.label.split_whitespace().next().unwrap_or(&month.label),
                 FontId::proportional(12.),
                 MUTED,
             );
@@ -927,7 +894,8 @@ impl ShopApp {
                     ui.allocate_ui(vec2(col[1] - 10., row_height), |ui| {
                         ui.set_min_width(col[1] - 10.);
                         ui.set_min_height(row_height);
-                        if ui.link(RichText::new(self.d.customer(i.customer)).strong()).clicked() {
+                        if customer_link(ui, &self.d.customer(i.customer), 14.).clicked()
+                        {
                             selected_record = Some(crate::records::Target::Customer(i.customer));
                         }
                     });
@@ -1149,6 +1117,9 @@ impl ShopApp {
                 );
                 ui.label("Tax included · editable on each invoice");
             });
+            CollapsingHeader::new("+ New service package").show(ui, |ui| {
+                self.catalog_package_form(ui);
+            });
             ui.add_space(10.);
             ui.horizontal_wrapped(|ui| {
                 for package in self.d.ops.packages.clone() {
@@ -1244,6 +1215,147 @@ impl ShopApp {
         });
         ui.add_space(14.);
         muted(ui,"Costs and selling prices are tracked when changed. Parts are bought per job; no stock counts are kept.");
+    }
+    fn catalog_package_form(&mut self, ui: &mut Ui) {
+        let key = Id::new((
+            "catalog_package_draft",
+            &self.work.companies.active,
+            self.active_tab_id(),
+        ));
+        let (mut name, mut lines): (String, Vec<EditLine>) =
+            ui.data_mut(|data| data.get_temp(key)).unwrap_or_default();
+        ui.label("Package name");
+        ui.add(TextEdit::singleline(&mut name).desired_width(300.));
+        ComboBox::from_id_salt("package_catalog_items")
+            .selected_text("Add catalog item")
+            .show_ui(ui, |ui| {
+                for item in &self.d.catalog {
+                    if ui
+                        .selectable_label(false, format!("{} · {}", item.name, money(item.price)))
+                        .clicked()
+                    {
+                        lines.push(EditLine {
+                            desc: item.name.clone(),
+                            category: item.category.clone(),
+                            qty: 1,
+                            price: format!("{:.2}", item.price as f64 / 100.),
+                            taxable: item.taxable,
+                            hours: format!("{:.2}", item.hours as f64 / 100.),
+                            employee: String::new(),
+                            billed_hours_override: true,
+                        });
+                    }
+                }
+            });
+        let mut remove = None;
+        for (index, line) in lines.iter_mut().enumerate() {
+            ui.push_id(index, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut line.desc)
+                            .hint_text("Description")
+                            .desired_width(210.),
+                    );
+                    ComboBox::from_id_salt("package_line_category")
+                        .selected_text(&line.category)
+                        .show_ui(ui, |ui| {
+                            for category in ["Labour", "Parts", "Fees"] {
+                                ui.selectable_value(&mut line.category, category.into(), category);
+                            }
+                        });
+                    ui.add(DragValue::new(&mut line.qty).range(1..=10000).prefix("Qty "));
+                    ui.label("Unit price $");
+                    ui.add(TextEdit::singleline(&mut line.price).desired_width(75.));
+                    ui.checkbox(&mut line.taxable, "HST");
+                    if line.category == "Labour" {
+                        ui.label("Hours / unit");
+                        ui.add(TextEdit::singleline(&mut line.hours).desired_width(60.));
+                    }
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(index);
+                    }
+                });
+            });
+        }
+        if let Some(index) = remove {
+            lines.remove(index);
+        }
+        if ui.button("+ Add custom line").clicked() {
+            lines.push(EditLine {
+                hours: "0".into(),
+                ..EditLine::default()
+            });
+        }
+        let parsed = lines
+            .iter()
+            .map(|line| {
+                let price = cents(&line.price).ok()?;
+                let hours = if line.category == "Labour" {
+                    cents(&line.hours).ok()?
+                } else {
+                    0
+                };
+                if price < 0 || hours < 0 || line.desc.trim().is_empty() {
+                    return None;
+                }
+                Some(Line {
+                    description: line.desc.trim().into(),
+                    category: line.category.clone(),
+                    qty: line.qty,
+                    price,
+                    taxable: line.taxable,
+                    hours,
+                    employee: String::new(),
+                })
+            })
+            .collect::<Option<Vec<_>>>();
+        let priced_lines = parsed.as_deref().unwrap_or_default();
+        let subtotal = priced_lines
+            .iter()
+            .fold(0_i64, |sum, line| sum.saturating_add(line.net()));
+        let taxable = priced_lines
+            .iter()
+            .filter(|line| line.taxable)
+            .fold(0_i64, |sum, line| sum.saturating_add(line.net()));
+        let target = subtotal.saturating_add(tax(taxable, self.d.tax_rate(&today())));
+        if parsed.is_some() {
+            ui.label(format!("Current total with tax: {}", money(target)));
+        } else {
+            muted(ui, "Enter a description, valid price and any labour hours for each line.");
+        }
+        if ui
+            .add_enabled(
+                !name.trim().is_empty() && !priced_lines.is_empty(),
+                Button::new("Save service package"),
+            )
+            .clicked()
+        {
+            let package_name = name.trim().to_string();
+            self.commit(|d| {
+                if d.ops
+                    .packages
+                    .iter()
+                    .any(|p| p.name.eq_ignore_ascii_case(&package_name))
+                {
+                    return Err("A package with that name already exists".into());
+                }
+                let id = d.id();
+                d.ops.packages.push(crate::ops::Package {
+                    id,
+                    name: package_name.clone(),
+                    lines: priced_lines.to_vec(),
+                    target,
+                });
+                d.log(format!("Service package created · {package_name}"));
+                Ok(())
+            });
+            if self.error.is_empty() {
+                name.clear();
+                lines.clear();
+                self.notice = format!("Service package saved: {package_name}");
+            }
+        }
+        ui.data_mut(|data| data.insert_temp(key, (name, lines)));
     }
     fn package(&mut self, n: &str) {
         if let Some(package) = self.d.ops.packages.iter().find(|p| p.name == n).cloned() {
@@ -1514,6 +1626,10 @@ impl ShopApp {
         muted(ui,"Select a purchase below for receipts, supplier returns, and payment history. Manage renewal alerts and recurring bills in Daily operations.");
     }
     fn period_picker(&mut self, ui: &mut Ui) {
+        self.period_controls(ui);
+        ui.add_space(18.);
+    }
+    fn period_controls(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             muted(ui, "REPORTING PERIOD");
             ComboBox::from_id_salt("period")
@@ -1547,7 +1663,6 @@ impl ShopApp {
             ui.add(TextEdit::singleline(&mut self.to).desired_width(100.));
             ui.label(RichText::new("CAD · accrual basis").size(12.).color(MUTED));
         });
-        ui.add_space(18.);
     }
     fn reports(&mut self, ui: &mut Ui) {
         self.header(
@@ -1581,216 +1696,8 @@ impl ShopApp {
             }
         });
         ui.add_space(15.);
-        let rev = self.d.revenue(&self.from, &self.to);
-        let cogs = self.d.cogs(&self.from, &self.to);
-        let sga = self.d.sga(&self.from, &self.to);
-        let costs = self.d.costs(&self.from, &self.to);
         match self.report {
-            0 => {
-                ui.columns(3, |c| {
-                    metric(
-                        &mut c[0],
-                        "REVENUE",
-                        &money(rev),
-                        "Excluding sales tax",
-                        "↗",
-                        GREEN,
-                    );
-                    metric(
-                        &mut c[1],
-                        "GROSS PROFIT",
-                        &money(rev - cogs),
-                        &format!(
-                            "{:.1}% gross margin",
-                            if rev > 0 { (rev - cogs) as f64 / rev as f64 * 100. } else { 0. }
-                        ),
-                        "↘",
-                        ORANGE,
-                    );
-                    metric(
-                        &mut c[2],
-                        "NET PROFIT",
-                        &money(rev - costs),
-                        &format!(
-                            "{:.1}% net profit margin",
-                            if rev > 0 {
-                                (rev - costs) as f64 / rev as f64 * 100.
-                            } else {
-                                0.
-                            }
-                        ),
-                        "%",
-                        GREEN,
-                    );
-                });
-                ui.add_space(18.);
-                card().show(ui, |ui| {
-                    report_row(ui, "Total operating and other revenue", rev, true);
-                    ui.separator();
-                    report_row(ui, "Cost of goods sold (COGS)", cogs, false);
-                    report_row(ui, "Gross profit", rev - cogs, true);
-                    report_row(ui, "Selling, general & administrative (SG&A)", sga, false);
-                    report_row(ui, "Other expenses", costs - cogs - sga, false);
-                    ui.horizontal(|ui| {
-                        ui.label("Gross margin");
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(format!(
-                                "{:.1}%",
-                                if rev > 0 { (rev - cogs) as f64 / rev as f64 * 100. } else { 0. }
-                            ));
-                        });
-                    });
-                    ui.separator();
-                    if ui.link("Configure accounts and reporting classes").clicked() {
-                        self.navigate_page(12);
-                    }
-                    for account in self.d.ops.accounts.iter().filter(|a| a.kind == "Expense") {
-                        let account_total = self.d.account(&account.name, &self.from, &self.to);
-                        CollapsingHeader::new(format!("{}  {}", account.name, money(account_total)))
-                            .show(ui, |ui| {
-                                let mut months: Vec<String> = vec![];
-                                if let (Ok(from), Ok(to)) = (
-                                    NaiveDate::parse_from_str(&self.from, "%Y-%m-%d"),
-                                    NaiveDate::parse_from_str(&self.to, "%Y-%m-%d"),
-                                ) {
-                                    let mut cursor = NaiveDate::from_ymd_opt(from.year(), from.month(), 1).unwrap();
-                                    let end = NaiveDate::from_ymd_opt(to.year(), to.month(), 1).unwrap();
-                                    while cursor <= end {
-                                        months.push(cursor.format("%Y-%m").to_string());
-                                        let (next_year, next_month) = if cursor.month() == 12 {
-                                            (cursor.year() + 1, 1)
-                                        } else {
-                                            (cursor.year(), cursor.month() + 1)
-                                        };
-                                        cursor = NaiveDate::from_ymd_opt(next_year, next_month, 1).unwrap();
-                                    }
-                                }
-
-                                if !months.is_empty() {
-                                    Grid::new(format!("pnl_matrix_{}", account.name))
-                                        .num_columns(months.len() + 1)
-                                        .striped(true)
-                                        .show(ui, |ui| {
-                                            muted(ui, "Month");
-                                            for month in &months {
-                                                muted(ui, month);
-                                            }
-                                            ui.end_row();
-                                            ui.label("Account");
-                                            for month in &months {
-                                                let month_start = format!("{month}-01");
-                                                let month_end = format!("{month}-31");
-                                                ui.label(money(self.d.account(
-                                                    &account.name,
-                                                    &month_start,
-                                                    &month_end,
-                                                )));
-                                            }
-                                            ui.end_row();
-
-                                        });
-                                }
-                                ui.add_space(8.);
-                                let mut vendors: std::collections::BTreeMap<String, i64> =
-                                    std::collections::BTreeMap::new();
-                                for expense in &self.d.expenses {
-                                    if expense.voided
-                                        || expense.date < self.from
-                                        || expense.date > self.to
-                                    {
-                                        continue;
-                                    }
-                                    let itemized_lines = self.d.ops.purchase_lines.iter()
-                                        .filter(|line| line.expense == expense.id && line.category == account.name)
-                                        .collect::<Vec<_>>();
-                                    let supplier_total = if itemized_lines.is_empty() {
-                                        if expense.category == account.name { expense.net } else { 0 }
-                                    } else {
-                                        itemized_lines.iter().map(|line| line.net).sum()
-                                    };
-                                    if supplier_total != 0 {
-                                        *vendors.entry(expense.vendor.clone()).or_default() += supplier_total;
-                                    }
-                                }
-                                if vendors.is_empty() {
-                                    muted(ui, "No supplier detail for this account.");
-                                } else {
-                                    for (supplier, supplier_total) in vendors {
-                                        CollapsingHeader::new(format!(
-                                            "{}  {}",
-                                            supplier,
-                                            money(supplier_total)
-                                        ))
-                                        .show(ui, |ui| {
-                                            for expense in self.d.expenses.iter()
-                                                .filter(|expense| {
-                                                    !expense.voided
-                                                        && expense.vendor == supplier
-                                                        && expense.date >= self.from
-                                                        && expense.date <= self.to
-                                                })
-                                                .rev()
-                                            {
-                                                let expense_lines: Vec<crate::ops::PurchaseLine> =
-                                                    self.d.ops.purchase_lines
-                                                        .iter()
-                                                        .filter(|line| {
-                                                            line.expense == expense.id
-                                                                && line.category == account.name
-                                                        })
-                                                        .cloned()
-                                                        .collect();
-                                                if expense_lines.is_empty()
-                                                    && expense.category != account.name
-                                                {
-                                                    continue;
-                                                }
-                                                let expense_total: i64 =
-                                                    if expense_lines.is_empty() {
-                                                        expense.net
-                                                    } else {
-                                                        expense_lines.iter().map(|line| line.net).sum()
-                                                    };
-                                                ui.horizontal(|ui| {
-                                                    muted(ui, &expense.date);
-                                                    if ui.link(format!(
-                                                        "{} · {}",
-                                                        if expense_lines.is_empty() && expense.memo.trim().is_empty() {
-                                                            "Unitemized expense".to_string()
-                                                        } else if expense.memo.trim().is_empty() {
-                                                            expense_lines
-                                                                .iter()
-                                                                .map(|line| line.description.clone())
-                                                                .filter(|description| !description.trim().is_empty())
-                                                                .collect::<Vec<_>>()
-                                                                .join(", ")
-                                                        } else if expense_lines.is_empty() {
-                                                            expense.memo.clone()
-                                                        } else {
-                                                            expense.memo.clone()
-                                                        },
-                                                        format!("EXP-{}", expense.id),
-                                                    ))
-                                                    .clicked()
-                                                    {
-                                                        self.work.target = expense.id;
-                                                        self.dialog = "purchase_detail".into();
-                                                    }
-                                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                        ui.label(RichText::new(money(expense_total)).strong());
-                                                    });
-                                                });
-                                                ui.separator();
-                                            }
-                                        });
-                                    }
-                                }
-                            });
-                    }
-                    ui.separator();
-                    report_row(ui, "Net operating profit", rev - costs, true);
-                });
-            }
+            0 => self.profit_and_loss(ui),
             1 => {
                 self.hst_report(ui);
             }
@@ -1895,45 +1802,27 @@ impl ShopApp {
                 self.receipts_report(ui);
             }
             4 => {
-                card().show(ui,|ui|{ui.label(RichText::new("Billed hours by employee").size(20.).strong());muted(ui,"Internal hours values, multiplied by quantity. These are not time-clock hours.");ui.add_space(15.);let mut map=std::collections::BTreeMap::new();for i in self.d.invoices.iter().filter(|i|i.status=="Posted"&&i.date>=self.from&&i.date<=self.to){for l in &i.lines{if l.category=="Labour"{*map.entry(if l.employee.is_empty(){"Unassigned".into()}else{l.employee.clone()}).or_insert(0)+=l.hours*l.qty}}}for(n,h)in map{ui.horizontal(|ui|{ui.label(n);ui.with_layout(Layout::right_to_left(Align::Center),|ui|{ui.label(format!("{:.2} hours",h as f64/100.));});});}});
+                self.billed_hours_report(ui);
             }
-            6 => {
-                card().show(ui, |ui| {
-                    ui.label(RichText::new("Monthly performance").size(20.).strong());
-                    muted(ui, "Revenue and costs exclude recoverable HST. Profit is before income tax and owner draws.");
-                    ui.add_space(12.);
-                    Grid::new("monthly_kpis").num_columns(5).min_col_width(135.).spacing([18.,18.]).striped(true).show(ui, |ui| {
-                        for h in ["MONTH", "REVENUE", "COSTS", "NET PROFIT", "NET MARGIN"] { muted(ui,h); } ui.end_row();
-                        let mut month = NaiveDate::parse_from_str(&self.from,"%Y-%m-%d").unwrap().with_day(1).unwrap();
-                        let end = NaiveDate::parse_from_str(&self.to,"%Y-%m-%d").unwrap();
-                        let mut count=0;
-                        while month <= end && count < 360 {
-                            let first=month.to_string().max(self.from.clone());
-                            let last=format!("{}-31",month.format("%Y-%m")).min(self.to.clone());
-                            let revenue = self.d.revenue(&first,&last);
-                            let costs = self.cost(&first,&last);
-                            ui.label(month.format("%b %Y").to_string()); ui.label(money(revenue)); ui.label(money(costs)); ui.label(RichText::new(money(revenue-costs)).strong());
-                            ui.label(if revenue>0 {format!("{:.1}%",(revenue-costs) as f64/revenue as f64*100.)} else {"—".into()}); ui.end_row();
-                            month=if month.month()==12 {NaiveDate::from_ymd_opt(month.year()+1,1,1).unwrap()} else {NaiveDate::from_ymd_opt(month.year(),month.month()+1,1).unwrap()};count+=1;
-                        }
-                    });
-                });
-            }
+            6 => self.monthly_margin_kpis(ui),
             _ => {
                 self.balance_sheet(ui);
             }
         }
     }
     fn journals(&mut self, ui: &mut Ui) {
-        self.header(
-            ui,
-            "Journals & general ledger",
-            "Separate journals. One balanced set of books.",
-            "↓  Export books",
-        );
-        self.period_picker(ui);
-        ui.horizontal(|ui| {
-            for (k, n) in [
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Journals & general ledger").size(22.).strong());
+            if primary(ui, "Export books").clicked() {
+                self.export();
+            }
+            if ui.button("+ Manual entry").clicked() {
+                self.dialog = "journal".into();
+                self.unlock = false;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (k, name) in [
                 "Sales journal",
                 "Purchase journal",
                 "Cash receipts",
@@ -1941,114 +1830,150 @@ impl ShopApp {
                 "Audit trail",
                 "Cash payments",
             ]
-            .iter()
+            .into_iter()
             .enumerate()
             {
-                ui.selectable_value(&mut self.journal, k, *n);
-            }
-            if ui.button("+ Manual entry").clicked() {
-                self.dialog = "journal".into();
-                self.unlock = false;
+                ui.selectable_value(&mut self.journal, k, name);
             }
         });
-        ui.add_space(16.);
-        card().show(ui, |ui| {
-            if self.journal == 4 {
-                let audit_search = self.search.clone();
-                for (index, a) in self
-                    .d
-                    .audit
-                    .clone()
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .filter(|(_, a)| {
-                        crate::records::matches(&audit_search, &format!("{} {}", a.time, a.action))
-                    })
-                    .take(100)
-                {
-                    ui.horizontal(|ui| {
-                        muted(ui, &a.time);
-                        if ui.link(&a.action).clicked() {
-                            self.open_record(
-                                crate::records::Target::Stored(
-                                    "audit".into(),
-                                    format!("index:{index}"),
-                                ),
-                                false,
-                            );
-                        }
-                    });
+        if self.journal == 4 {
+            self.journal_audit(ui);
+            return;
+        }
+        self.period_controls(ui);
+        if !date_valid(&self.from) || !date_valid(&self.to) || self.from > self.to {
+            ui.colored_label(ORANGE, "Choose a valid start and end date (YYYY-MM-DD).");
+            return;
+        }
+
+        let entries: Vec<_> = self.d.journal.iter().enumerate().rev().filter(|(_, entry)| {
+            entry.date >= self.from
+                && entry.date <= self.to
+                && match self.journal {
+                    0 => entry.journal == "Sales",
+                    1 => entry.journal == "Purchases",
+                    2 => entry.journal == "Cash receipts",
+                    5 => entry.journal == "Cash payments",
+                    _ => true,
                 }
-                return;
-            }
-            let entries = self
-                .d
-                .journal
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| {
-                    e.date >= self.from
-                        && e.date <= self.to
-                        && match self.journal {
-                            0 => e.journal == "Sales",
-                            1 => e.journal == "Purchases",
-                            2 => e.journal == "Cash receipts",
-                            5 => e.journal == "Cash payments",
-                            _ => true,
-                        }
-                        && crate::records::matches(
-                            &self.search,
-                            &format!(
-                                "{} {} {} {} {}",
-                                e.date,
-                                e.reference,
-                                e.memo,
-                                e.journal,
-                                e.splits
-                                    .iter()
-                                    .map(|(a, n)| format!("{a} {}", money(*n)))
-                                    .collect::<Vec<_>>()
-                                    .join(" ")
-                            ),
-                        )
-                })
-                .map(|(n, e)| (n, e.clone()))
-                .collect::<Vec<_>>();
-            for (index, e) in entries.iter().rev() {
-                let label = format!("{}   ·   {}   ·   {}", e.reference, e.date, e.memo);
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 36.],
-                        Button::new(RichText::new(label).strong().color(GREEN)).frame(false),
-                    )
-                    .on_hover_text("Open this transaction's source")
-                    .clicked()
-                {
-                    self.open_journal_source(*index);
-                }
-                for (a, n) in &e.splits {
-                    ui.horizontal(|ui| {
-                        ui.add_space(25.);
-                        ui.label(a);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(format!(
-                                "{}  {}",
-                                if *n >= 0 { "Dr" } else { "Cr" },
-                                money(n.abs())
-                            ));
+                && journal_matches(entry, &self.search)
+        }).collect();
+        muted(ui, &format!("{} matching entries", entries.len()));
+        if entries.is_empty() {
+            return;
+        }
+
+        let id = ui.make_persistent_id(("journal_splits", self.active_tab_id(), self.journal));
+        let mut expanded = ui.data(|data| data.get_temp::<usize>(id));
+        let mut source_to_open = None;
+        let mut entry_to_open = None;
+        ui.add_space(4.);
+        journal_table_frame().show(ui, |ui| {
+            let mut widths = [22., 82., 112., 100., 126., 96., 96., 42.];
+            let spacing = 6.;
+            widths[4] += (ui.available_width() - widths.iter().sum::<f32>() - spacing * 7.).max(0.);
+            ScrollArea::horizontal().id_salt("journal_table_scroll").show(ui, |ui| {
+                Grid::new("journal_table").min_col_width(0.).striped(true).spacing([spacing, 1.]).show(ui, |ui| {
+                    let headers = ["", "Date", "Reference", "Journal", "Memo / account", "Debit", "Credit", ""];
+                    for (col, label) in headers.into_iter().enumerate() {
+                        journal_cell(ui, widths[col], col == 5 || col == 6, |ui| {
+                            ui.label(RichText::new(label).small().strong());
                         });
-                    });
-                }
-                if ui.small_button("View journal entry →").clicked() {
-                    self.open_record(crate::records::Target::Journal(*index), false);
-                }
-                ui.separator();
-            }
-            if entries.is_empty() {
-                muted(ui, "No entries in this period.");
-            }
+                    }
+                    ui.end_row();
+                    for (index, entry) in entries {
+                        let open = expanded == Some(index);
+                        journal_cell(ui, widths[0], false, |ui| {
+                            if ui.small_button(if open { "-" } else { "+" })
+                                .on_hover_text(if open { "Hide account splits" } else { "Show account splits" })
+                                .clicked()
+                            {
+                                expanded = if open { None } else { Some(index) };
+                            }
+                        });
+                        journal_text(ui, widths[1], &entry.date);
+                        journal_cell(ui, widths[2], false, |ui| {
+                            let reference = if entry.reference.is_empty() { "Unreferenced" } else { &entry.reference };
+                            if journal_link(ui, reference).on_hover_text(format!(
+                                "{reference}\nOpen source, or the journal entry if no source is linked"
+                            )).clicked() {
+                                source_to_open = Some(index);
+                            }
+                        });
+                        if let Some(kind) = journal_correction_kind(entry) {
+                            journal_text(ui, widths[3], &format!("{kind} · {}", entry.journal));
+                        } else {
+                            journal_text(ui, widths[3], &entry.journal);
+                        }
+                        journal_text(ui, widths[4], &entry.memo);
+                        let (debit, credit) = entry.splits.iter().fold((0, 0), |(dr, cr), (_, n)| {
+                            (dr + (*n).max(0), cr - (*n).min(0))
+                        });
+                        journal_amount(ui, widths[5], Some(debit));
+                        journal_amount(ui, widths[6], Some(credit));
+                        journal_cell(ui, widths[7], false, |ui| {
+                            if journal_link(ui, "Entry").on_hover_text("Open the posted journal entry").clicked() {
+                                entry_to_open = Some(index);
+                            }
+                        });
+                        ui.end_row();
+                        if expanded == Some(index) {
+                            for (account, amount) in &entry.splits {
+                                for width in &widths[..4] {
+                                    journal_cell(ui, *width, false, |_| {});
+                                }
+                                journal_text(ui, widths[4], account);
+                                journal_amount(ui, widths[5], (*amount >= 0).then_some(*amount));
+                                journal_amount(ui, widths[6], (*amount < 0).then(|| -*amount));
+                                journal_cell(ui, widths[7], false, |_| {});
+                                ui.end_row();
+                            }
+                        }
+                    }
+                });
+            });
         });
+        ui.data_mut(|data| match expanded {
+            Some(index) => data.insert_temp(id, index),
+            None => data.remove::<usize>(id),
+        });
+        if let Some(index) = source_to_open {
+            self.open_journal_source(index);
+        } else if let Some(index) = entry_to_open {
+            self.open_record(crate::records::Target::Journal(index), false);
+        }
+    }
+    fn journal_audit(&mut self, ui: &mut Ui) {
+        let mut audit_to_open = None;
+        let mut count = 0;
+        ui.add_space(4.);
+        journal_table_frame().show(ui, |ui| {
+            let action_width = (ui.available_width() - 162.).max(120.);
+            Grid::new("audit_table").striped(true).spacing([6., 1.]).show(ui, |ui| {
+                journal_text(ui, 156., "Timestamp");
+                journal_text(ui, action_width, "Action");
+                ui.end_row();
+                for (index, audit) in self.d.audit.iter().enumerate().rev() {
+                    if !crate::records::matches(&self.search, &format!("{} {}", audit.time, audit.action)) {
+                        continue;
+                    }
+                    count += 1;
+                    journal_text(ui, 156., &audit.time);
+                    journal_cell(ui, action_width, false, |ui| {
+                        if journal_link(ui, &audit.action).on_hover_text(&audit.action).clicked() {
+                            audit_to_open = Some(index);
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        });
+        if count == 0 {
+            muted(ui, "No matching audit events.");
+        }
+        if let Some(index) = audit_to_open {
+            self.open_record(crate::records::Target::Stored("audit".into(), format!("index:{index}")), false);
+        }
     }
     fn settings(&mut self, ui: &mut Ui) {
         self.header(
@@ -2263,7 +2188,7 @@ impl ShopApp {
         });
         ui.add_space(10.);
         if correction {
-            ui.colored_label(ORANGE, "The original stays in this invoice's history. ShopLedger updates the accounting automatically when you save.");
+            ui.colored_label(ORANGE, "The invoice keeps its number. Saving posts a linked correction credit memo and replacement under separate journal references. Existing payments stay on the invoice.");
             ui.horizontal_wrapped(|ui| {
                 ui.label("Correction date");
                 ui.add(TextEdit::singleline(&mut self.work.date).desired_width(110.));
@@ -2579,7 +2504,7 @@ impl ShopApp {
                                 self.view_invoice(id);
                             }
                             self.notice = if correction {
-                                "Invoice corrected. The original and corrected versions remain in its audit timeline."
+                                "Invoice corrected. The journal links to the credit memo and replacement; both versions remain in the invoice history."
                             } else if draft {
                                 "Draft saved — continue when you're ready"
                             } else if estimate {
@@ -2611,7 +2536,8 @@ impl ShopApp {
             badge(ui, &self.d.status(&i));
         });
         ui.horizontal_wrapped(|ui| {
-            if ui.link(RichText::new(self.d.customer(i.customer)).size(16.).strong()).clicked() {
+            if customer_link(ui, &self.d.customer(i.customer), 16.).clicked()
+            {
                 related_record = Some(crate::records::Target::Customer(i.customer));
             }
             if ui.link(self.d.vehicle_name(&i)).clicked() {
@@ -2687,6 +2613,7 @@ impl ShopApp {
             ui.label(RichText::new("Notes").strong());
             ui.label(&i.note);
         }
+        self.invoice_labour_attribution(ui, i);
         self.estimate_detail(ui, i);
     }
     fn invoice_payments_tab(&mut self, ui: &mut Ui, i: &Invoice) {
@@ -2797,6 +2724,11 @@ impl ShopApp {
                 muted(ui, &event.time);
                 if !event.reason.is_empty() {
                     ui.label(&event.reason);
+                }
+                if let Some(correction) = event.correction.and_then(|id| {
+                    self.d.ops.invoice_corrections.iter().find(|correction| correction.id == id)
+                }) {
+                    muted(ui, &format!("Credit memo {} · replacement {}", correction.credit_memo, correction.replacement));
                 }
                 CollapsingHeader::new(format!("Saved version · {}", money(event.snapshot.total())))
                     .show(ui, |ui| {
@@ -3947,6 +3879,68 @@ fn card() -> Frame {
         .corner_radius(10.)
         .inner_margin(20)
 }
+fn journal_table_frame() -> Frame {
+    card().inner_margin(6).corner_radius(6.)
+}
+
+fn journal_cell(ui: &mut Ui, width: f32, right_align: bool, content: impl FnOnce(&mut Ui)) {
+    let layout = if right_align {
+        Layout::right_to_left(Align::Center)
+    } else {
+        Layout::left_to_right(Align::Center)
+    };
+    ui.allocate_ui_with_layout(vec2(width, 18.), layout, |ui| {
+        ui.set_width(width);
+        content(ui);
+    });
+}
+
+fn journal_text(ui: &mut Ui, width: f32, text: &str) {
+    journal_cell(ui, width, false, |ui| {
+        ui.add(Label::new(text).truncate()).on_hover_text(text);
+    });
+}
+
+fn journal_link(ui: &mut Ui, text: &str) -> Response {
+    ui.add(Button::new(RichText::new(text).color(GREEN).underline()).frame(false).truncate())
+}
+
+fn journal_amount(ui: &mut Ui, width: f32, amount: Option<i64>) {
+    journal_cell(ui, width, true, |ui| {
+        if let Some(amount) = amount {
+            let text = money(amount);
+            ui.add(Label::new(RichText::new(&text).monospace()).truncate())
+                .on_hover_text(&text);
+        }
+    });
+}
+
+fn journal_correction_kind(entry: &Entry) -> Option<&'static str> {
+    if entry.journal != "Sales" {
+        return None;
+    }
+    if entry.memo.starts_with("Invoice correction reversal") {
+        Some("Reversal")
+    } else if entry.memo.starts_with("Correction credit memo ·") {
+        Some("Credit memo")
+    } else if entry.memo.starts_with("Corrected invoice") {
+        Some("Replacement")
+    } else {
+        None
+    }
+}
+
+fn journal_matches(entry: &Entry, query: &str) -> bool {
+    if query.trim().is_empty() {
+        return true;
+    }
+    let mut text = format!("{} {} {} {}", entry.date, entry.reference, entry.memo, entry.journal);
+    for (account, amount) in &entry.splits {
+        text.push_str(&format!(" {account} {}", money(*amount)));
+    }
+    crate::records::matches(query, &text)
+}
+
 fn primary(ui: &mut Ui, s: &str) -> Response {
     ui.add(
         Button::new(RichText::new(s).color(Color32::WHITE).strong())
@@ -3958,6 +3952,14 @@ fn primary(ui: &mut Ui, s: &str) -> Response {
 fn muted(ui: &mut Ui, s: &str) {
     ui.label(RichText::new(s).color(MUTED).size(12.));
 }
+fn customer_link(ui: &mut Ui, name: &str, size: f32) -> Response {
+    ui.scope(|ui| {
+        ui.visuals_mut().hyperlink_color = INK;
+        ui.link(RichText::new(name).size(size).underline().strong())
+    })
+    .inner
+}
+
 fn field(ui: &mut Ui, label: &str, text: &mut String) {
     ui.label(RichText::new(label).size(12.).color(MUTED));
     ui.add(TextEdit::singleline(text).desired_width(f32::INFINITY));
@@ -4152,6 +4154,76 @@ fn wild_match(pattern: &str, s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn catalog_can_save_package_without_an_invoice() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        let key = Id::new((
+            "catalog_package_draft",
+            &app.work.companies.active,
+            app.active_tab_id(),
+        ));
+        let line = EditLine {
+            desc: "Test service".into(),
+            category: "Labour".into(),
+            qty: 2,
+            price: "50.00".into(),
+            taxable: false,
+            hours: "0.25".into(),
+            ..Default::default()
+        };
+        ctx.data_mut(|data| data.insert_temp(key, ("Test package".to_string(), vec![line])));
+        let frame = |app: &mut ShopApp, events| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 600.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| app.catalog_package_form(ui));
+                },
+            )
+        };
+        let out = frame(&mut app, vec![]);
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.job.text == "Save service package" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .unwrap();
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(app.error.is_empty(), "{}", app.error);
+        let package = app
+            .d
+            .ops
+            .packages
+            .iter()
+            .find(|p| p.name == "Test package")
+            .unwrap();
+        assert_eq!(package.target, 10000);
+        assert_eq!(package.lines[0].qty, 2);
+        assert_eq!(app.invoice_customer, 0);
+        let saved = app.store.as_ref().unwrap().load().unwrap().unwrap();
+        assert!(saved.ops.packages.iter().any(|p| p.name == "Test package"));
+    }
     #[test]
     fn every_workspace_and_editor_renders() {
         let ctx = Context::default();
