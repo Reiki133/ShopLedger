@@ -36,12 +36,18 @@ final class Bills {
             "CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", Pattern.CASE_INSENSITIVE);
 
     private final MainActivity a;
+    private final Runnable linkedBack;
     private String query = "";
     private JSONObject results;
     private boolean listNeedsRefresh;
 
     Bills(MainActivity activity) {
+        this(activity, null);
+    }
+
+    Bills(MainActivity activity, Runnable linkedBack) {
         a = activity;
+        this.linkedBack = linkedBack;
     }
 
     void show() {
@@ -111,11 +117,12 @@ final class Bills {
     }
 
     private void backToList() {
+        if (linkedBack != null) { linkedBack.run(); return; }
         showList();
         if (listNeedsRefresh) refreshList();
     }
 
-    private void openBill(String path) {
+    void openBill(String path) {
         LinearLayout screen = a.body;
         a.get(path, detail -> {
             if (a.body == screen) showDetail(path, detail);

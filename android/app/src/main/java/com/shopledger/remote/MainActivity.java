@@ -181,6 +181,11 @@ public final class MainActivity extends Activity {
             button("Invoices and estimates", () -> new Documents(this).show());
             button("Supplier bills", () -> new Bills(this).show());
             button("Profit and loss", this::profitLoss);
+            if (overview.optBoolean("mobile_workspaces")) {
+                button("Business workspaces", () -> new Workspaces(this).show());
+            } else {
+                text("Update the ShopLedger host to access the additional business workspaces.");
+            }
             if (overview.optBoolean("allow_backups")) button("Download encrypted backup", this::backup);
         }
         button("Refresh company", () -> refresh(this::home));
@@ -204,10 +209,12 @@ public final class MainActivity extends Activity {
         login();
     }
 
-    private void profitLoss() { profitLoss(LocalDate.now().withDayOfMonth(1).toString(), date(), null); }
+    private void profitLoss() { profitLoss(this::home); }
 
-    private void profitLoss(String from, String to, JSONObject report) {
-        screen("Profit and loss", this::home);
+    void profitLoss(Runnable back) { profitLoss(LocalDate.now().withDayOfMonth(1).toString(), date(), null, back); }
+
+    private void profitLoss(String from, String to, JSONObject report, Runnable back) {
+        screen("Profit and loss", back);
         EditText start = field("From (YYYY-MM-DD)", from);
         EditText end = field("Through (YYYY-MM-DD)", to);
         button("Run report", () -> {
@@ -215,7 +222,7 @@ public final class MainActivity extends Activity {
             if (LocalDate.parse(first).isAfter(LocalDate.parse(last))) {
                 throw new IllegalArgumentException("The start date must be on or before the end date.");
             }
-            get("/v1/company/profit-loss/" + first + "/" + last, result -> profitLoss(first, last, result));
+            get("/v1/company/profit-loss/" + first + "/" + last, result -> profitLoss(first, last, result, back));
         });
         if (report == null) return;
         JSONArray previous = report.optJSONArray("previous");

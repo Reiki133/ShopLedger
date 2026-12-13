@@ -2087,6 +2087,7 @@ mod tests {
                 token: Zeroizing::new(String::new()),
             }),
             overview: Some(CompanyOverview {
+                mobile_workspaces: false,
                 name: "Sample shop".into(),
                 documents: (1..=50)
                     .map(|id| crate::remote_host::DocumentSummary {
@@ -2199,6 +2200,21 @@ mod tests {
             );
             assert!(sign_in(&client, &profile, password, &other_key).is_err());
             let token = sign_in(&client, &profile, password, &key)?;
+            let workspace = |kind: &str, offset| {
+                client.post(origin(&profile.server).unwrap()
+                    .join(&format!("v1/company/workspaces/{kind}")).unwrap())
+                    .json(&json!({"query": "", "offset": offset}))
+            };
+            assert_eq!(send(workspace("customers", 0))?.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(send(workspace("customers", 1).bearer_auth(token.as_str()))?.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(send(workspace("no-such-workspace", 0).bearer_auth(token.as_str()))?.status(), StatusCode::NOT_FOUND);
+            for kind in ["customers", "suppliers", "items", "employees", "banking", "journals", "accounts", "dashboard", "operations", "reports", "business-settings"] {
+                let response = send(workspace(kind, 0).bearer_auth(token.as_str()))?;
+                assert_eq!(response.status(), StatusCode::OK, "workspace {kind}");
+                let page: serde_json::Value = bounded_json_response(response, 512 * 1024)?;
+                assert!(page["title"].is_string(), "workspace {kind}");
+                assert!(page["rows"].as_array().is_some_and(|rows| rows.len() <= 25), "workspace {kind}");
+            }
             let search_url = origin(&profile.server)?
                 .join("v1/company/documents/search")
                 .unwrap();

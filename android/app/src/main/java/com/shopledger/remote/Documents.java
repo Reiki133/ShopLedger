@@ -36,6 +36,7 @@ final class Documents {
     private static final List<String> METHODS = Arrays.asList("Cash", "Cheque", "Credit card", "Debit", "E-transfer");
 
     private final MainActivity host;
+    private final Runnable linkedBack;
     private String query = "";
     private JSONObject results;
     private boolean listDirty;
@@ -43,7 +44,12 @@ final class Documents {
     private int readVersion;
 
     Documents(MainActivity host) {
+        this(host, null);
+    }
+
+    Documents(MainActivity host, Runnable linkedBack) {
         this.host = host;
+        this.linkedBack = linkedBack;
     }
 
     void show() {
@@ -115,11 +121,12 @@ final class Documents {
     }
 
     private void backToList() {
+        if (linkedBack != null) { linkedBack.run(); return; }
         show();
         if (listDirty) refreshList();
     }
 
-    private void open(long id, JSONObject summary) {
+    void open(long id, JSONObject summary) {
         ScreenRequest request = new ScreenRequest(true);
         host.get(documentPath(id), detail -> {
             if (request.current()) showDetail(id, detail, summary);
@@ -149,6 +156,12 @@ final class Documents {
         host.button("Save PDF", () -> host.download(documentPath(id) + "/pdf",
                 (fileName.isEmpty() ? "document" : fileName) + ".pdf", "application/pdf", PDF_LIMIT));
         host.button("Reload document", () -> open(id, summary));
+        if (overview().optBoolean("mobile_workspaces")) {
+            host.button("Document activity", () -> new Workspaces(host).open("document-activity-" + id, back));
+            if (!detail.isNull("balance")) {
+                host.button("Payment history", () -> new Workspaces(host).open("document-payments-" + id, back));
+            }
+        }
 
         if (overview().optBoolean("allow_payments") && detail.optLong("balance") > 0) {
             // The payment count is only returned by the list/search endpoints.

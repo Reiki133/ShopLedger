@@ -58,6 +58,8 @@ struct Host {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct CompanyOverview {
     #[serde(default)]
+    pub(crate) mobile_workspaces: bool,
+    #[serde(default)]
     pub(crate) bills: Vec<BillSummary>,
     pub(crate) name: String,
     pub(crate) documents: Vec<DocumentSummary>,
@@ -730,6 +732,7 @@ fn router(host: Host) -> Router {
         .route("/v1/auth/login", post(login))
         .route("/v1/auth/session", get(session).delete(logout))
         .route("/v1/company/overview", get(company_overview))
+        .route("/v1/company/workspaces/{kind}", post(mobile_workspace))
         .route("/v1/company/documents/search", post(search_documents))
         .route("/v1/company/profit-loss/{from}/{to}", get(profit_loss))
         .route("/v1/company/documents/{id}", get(document_detail))
@@ -1310,6 +1313,7 @@ async fn company_overview(
         let documents = document_summaries(&data, None).documents;
         let bills = bill_summaries(&data, None).bills;
         Ok::<_, StatusCode>(CompanyOverview {
+            mobile_workspaces: true,
             bills,
             name: data.settings.shop.chars().take(200).collect(),
             documents,
@@ -1358,6 +1362,39 @@ async fn company_overview(
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
     host.authorize(&headers, false)?;
     Ok(Json(overview))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceRequest {
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    offset: usize,
+}
+
+async fn mobile_workspace(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    axum::extract::Path(kind): axum::extract::Path<String>,
+    Json(input): Json<WorkspaceRequest>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    host.authorize(&headers, false)?;
+    let query = input.query.trim();
+    if !crate::mobile_workspace::valid_kind(&kind)
+        || query.len() > 160 || query.chars().any(char::is_control)
+        || input.offset > 1_000_000 || input.offset % 25 != 0
+    {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let query = query.to_lowercase();
+    let path = host.company.clone().ok_or(StatusCode::NOT_FOUND)?;
+    let result = tokio::task::spawn_blocking(move || {
+        let data = Store::read_backup(&path).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        crate::mobile_workspace::view(&data, &kind, &query, input.offset).ok_or(StatusCode::NOT_FOUND)
+    }).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
+    host.authorize(&headers, false)?;
+    Ok(Json(result))
 }
 
 #[derive(Deserialize)]
@@ -2286,7 +2323,8 @@ mod tests {
         let (status, overview) = request(&app, "GET", overview_uri, Value::Null, Some(token)).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(overview["name"], "Remote fixture shop");
-        assert_eq!(overview.as_object().unwrap().len(), 7);
+        assert_eq!(overview["mobile_workspaces"], true);
+        assert_eq!(overview.as_object().unwrap().len(), 8);
         let documents = overview["documents"].as_array().unwrap();
         assert_eq!(documents.len(), company.invoices.len().min(50));
         assert!(!documents.is_empty());

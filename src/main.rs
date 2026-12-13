@@ -9,6 +9,10 @@ mod remote_backup;
 mod remote_client;
 mod remote_invites;
 mod remote_host;
+mod mobile_accounting;
+mod mobile_directories;
+mod mobile_operations;
+mod mobile_workspace;
 mod runtime;
 mod statement;
 #[cfg(test)]
