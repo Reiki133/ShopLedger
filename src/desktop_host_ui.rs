@@ -16,13 +16,13 @@ struct LanProcess {
 
 impl LanProcess {
     fn start(state: &Path, company: &Path, ip: std::net::Ipv4Addr, port: u16, writes: bool,
-        public: Option<std::net::Ipv4Addr>) -> Result<Self, String> {
+        outside: bool) -> Result<Self, String> {
         let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         command.args(["remote-host", "serve-lan"]).arg(state).arg(ip.to_string())
             .arg(port.to_string()).arg(company).arg("--managed")
             .stdin(Stdio::piped()).stdout(Stdio::piped());
         if writes { command.arg("--allow-entry"); }
-        if let Some(public) = public { command.arg(format!("--public-ip={public}")); }
+        if outside { command.arg("--public-ip=auto"); }
         let mut child = command.spawn().map_err(|e| format!("Could not launch server: {e}"))?;
         let stdout = child.stdout.take().unwrap();
         let (send, receive) = std::sync::mpsc::channel();
@@ -30,17 +30,27 @@ impl LanProcess {
             let mut line = String::new();
             let _ = send.send(BufReader::new(stdout).read_line(&mut line).map(|_| line));
         });
-        if let Ok(Ok(line)) = receive.recv_timeout(Duration::from_secs(5)) {
+        let wait = Duration::from_secs(if outside { 25 } else { 5 });
+        if let Ok(Ok(line)) = receive.recv_timeout(wait) {
             let pieces: Vec<_> = line.split_whitespace().collect();
-            if let ["READY", addr, pin] = pieces.as_slice() {
-                if let Ok(addr) = addr.parse() {
-                    return Ok(Self { child, addr, pin: (*pin).into(), public });
-                }
+            let parsed = match pieces.as_slice() {
+                ["READY", addr, pin] => addr.parse().ok()
+                    .map(|addr| (addr, (*pin).into(), None)),
+                ["READY", addr, pin, public] => addr.parse().ok()
+                    .map(|addr| (addr, (*pin).into(), public.parse().ok())),
+                _ => None,
+            };
+            if let Some((addr, pin, public)) = parsed {
+                return Ok(Self { child, addr, pin, public });
             }
         }
         let _ = child.kill();
         let _ = child.wait();
-        Err("Server did not start. Set a remote password and check that the shop address and port are available. See the launch terminal for details.".into())
+        Err(if outside {
+            "Server did not start. Check that the shop address and port are available and that this computer can reach the internet to detect its public address. See the launch terminal for details.".into()
+        } else {
+            "Server did not start. Set a remote password and check that the shop address and port are available. See the launch terminal for details.".into()
+        })
     }
 
     fn stop(&mut self) -> Result<(), String> {
@@ -62,7 +72,6 @@ pub(super) struct HostControls {
     outside_invite: bool,
     writes: bool,
     lan_ip: String,
-    public_ip: String,
     device: String,
     invitation: Option<Zeroizing<String>>,
     qr_texture: Option<TextureHandle>,
@@ -80,7 +89,6 @@ impl Default for HostControls {
             outside_invite: false,
             writes: false,
             lan_ip: String::new(),
-            public_ip: String::new(),
             device: String::new(),
             invitation: None,
             qr_texture: None,
@@ -158,8 +166,7 @@ impl HostControls {
             } else {
                 ui.checkbox(&mut self.offsite, "Connect from outside the shop");
                 if self.offsite {
-                    field(ui, "Router's public IPv4 address", &mut self.public_ip);
-                    muted(ui, "Use the Internet or WAN address listed in your router. Forward the chosen TCP port to the shop address below. If your provider uses CGNAT, use a private VPN instead.");
+                    muted(ui, "Your router's public address is detected automatically when hosting starts — nothing to type. Forward the TCP port below to the shop address on your router, and allow that port through this computer's firewall. If your provider uses CGNAT, use a private VPN instead.");
                 } else {
                     muted(ui, "Connect on the same network or a private VPN. No domain, proxy, or certificate setup is needed.");
                 }
@@ -190,8 +197,7 @@ impl HostControls {
                         .and_then(|port| {
                             remote_invites::private_directory(&base, false)?;
                             let ip = self.lan_ip.trim().parse().map_err(|_| "Enter your computer's private IPv4 address.")?;
-                            let public = self.offsite.then(|| remote_host::public_ipv4(&self.public_ip)).transpose()?;
-                            let host = LanProcess::start(&state, &store.path, ip, port, self.writes && !archived, public)?;
+                            let host = LanProcess::start(&state, &store.path, ip, port, self.writes && !archived, self.offsite)?;
                             Ok((port, host))
                         });
                     match result {

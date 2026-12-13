@@ -34,7 +34,7 @@ use tokio_rustls::{rustls, TlsAcceptor};
 const CHALLENGE_TTL: Duration = Duration::from_secs(60);
 const SESSION_IDLE: Duration = Duration::from_secs(30 * 60);
 const SESSION_MAX: Duration = Duration::from_secs(8 * 60 * 60);
-const USAGE: &str = "Usage:\n  shopledger remote-host set-password <state-dir> <username>  (password on stdin)\n  shopledger remote-host serve-lan <state-dir> <private-or-vpn-ip> <port> <company.sqlite> [--allow-entry]\n  shopledger remote-host serve-local <state-dir> <port> [company.sqlite] [options]\n  shopledger remote-host serve-https <state-dir> <port> <cert-chain.pem> <private-key.pem> [company.sqlite] [options]\n  shopledger remote-host recover-point <state-dir> <restore-point-filename> <new-directory>\nReplace serve-local or serve-https with check-local or check-https to validate without listening.\nOptions for loopback hosts: --allow-payments --allow-backups --allow-bills --allow-invoices --allow-corrections";
+const USAGE: &str = "Usage:\n  shopledger remote-host set-password <state-dir> <username>  (password on stdin)\n  shopledger remote-host serve-lan <state-dir> <private-or-vpn-ip> <port> <company.sqlite> [--allow-entry] [--public-ip=<address>|auto] [--managed]\n  shopledger remote-host serve-local <state-dir> <port> [company.sqlite] [options]\n  shopledger remote-host serve-https <state-dir> <port> <cert-chain.pem> <private-key.pem> [company.sqlite] [options]\n  shopledger remote-host recover-point <state-dir> <restore-point-filename> <new-directory>\nReplace serve-local or serve-https with check-local or check-https to validate without listening.\nOptions for loopback hosts: --allow-payments --allow-backups --allow-bills --allow-invoices --allow-corrections";
 
 #[derive(Serialize, Deserialize)]
 struct Credentials {
@@ -438,11 +438,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 if matches!(flag.as_str(), "--allow-entry" | "--managed") { continue; }
                 let value = flag.strip_prefix("--public-ip=").ok_or("Unknown direct server option")?;
                 if public.is_some() { return Err("Provide only one public IP address".into()); }
-                public = Some(public_ipv4(value)?);
+                public = Some(if value == "auto" {
+                    detect_public_ipv4().ok_or("Could not detect this network's public IPv4 address automatically. Check the internet connection, or pass --public-ip=<address>. If your provider uses shared addressing (CGNAT), use a private VPN instead.")?
+                } else {
+                    public_ipv4(value)?
+                });
             }
             let mut host = DesktopHost::start_lan(Path::new(state), Path::new(company), ip, port, writes, public)?;
             if managed {
-                println!("READY {} {}", host.addr, host.pin.as_deref().unwrap());
+                println!("READY {} {}{}", host.addr, host.pin.as_deref().unwrap(),
+                    public.map(|ip| format!(" {ip}")).unwrap_or_default());
                 std::io::stdout().flush().map_err(|e| e.to_string())?;
                 // The launcher holds the pipe open; EOF also handles a desktop crash.
                 let _ = std::io::stdin().read(&mut [0]);
@@ -748,6 +753,41 @@ pub(crate) fn public_ipv4(value: &str) -> Result<Ipv4Addr, String> {
         return Err("This is not a public IPv4 address. If your provider uses shared addressing (CGNAT), use a private VPN or request a public IPv4 address.".into());
     }
     Ok(ip)
+}
+
+fn public_ip_from_echo(body: &str) -> Option<Ipv4Addr> {
+    body.split_whitespace().find_map(|token| public_ipv4(token).ok())
+}
+
+/// Asks a public IP-echo service which address this network presents to the
+/// internet, so off-site pairing never needs the router's WAN address typed in.
+/// Plain HTTP is enough here: the answer is not trusted for security (it only
+/// names the socket the phone will dial, and the certificate is still pinned),
+/// and a wrong or spoofed answer simply leads to a connection that fails.
+pub(crate) fn detect_public_ipv4() -> Option<Ipv4Addr> {
+    use std::net::ToSocketAddrs;
+    const ENDPOINTS: [(&str, &str); 4] = [
+        ("api.ipify.org", "/"),
+        ("checkip.amazonaws.com", "/"),
+        ("ifconfig.me", "/ip"),
+        ("icanhazip.com", "/"),
+    ];
+    for (host, path) in ENDPOINTS {
+        let Ok(mut addrs) = (host, 80).to_socket_addrs() else { continue };
+        let Some(addr) = addrs.find_map(|a| if let std::net::SocketAddr::V4(v4) = a { Some(v4) } else { None }) else { continue };
+        let Ok(mut stream) = std::net::TcpStream::connect_timeout(&std::net::SocketAddr::V4(addr), Duration::from_secs(3)) else { continue };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+        let request = format!("GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: ShopLedger\r\n\r\n");
+        if stream.write_all(request.as_bytes()).is_err() { continue; }
+        let mut response = String::new();
+        if stream.read_to_string(&mut response).is_err() && response.is_empty() { continue; }
+        let body = response.split("\r\n\r\n").nth(1).unwrap_or(&response);
+        if let Some(ip) = public_ip_from_echo(body) {
+            return Some(ip);
+        }
+    }
+    None
 }
 
 fn direct_certificate(state: &Path, ip: Ipv4Addr, public: Option<Ipv4Addr>) -> Result<(TlsAcceptor, String), String> {
@@ -2671,6 +2711,14 @@ mod tests {
             let name = tokio_rustls::rustls::pki_types::ServerName::from(std::net::IpAddr::V4(ip));
             tokio_rustls::rustls::client::verify_server_name(&parsed, &name).unwrap();
         }
+    }
+
+    #[test]
+    fn detected_public_address_parsing_rejects_shared_and_private_ranges() {
+        assert_eq!(public_ip_from_echo("8.8.8.8\n"), Some(Ipv4Addr::new(8, 8, 8, 8)));
+        assert_eq!(public_ip_from_echo(" 203.0.113.9 "), None);
+        assert_eq!(public_ip_from_echo("100.64.0.5"), None);
+        assert_eq!(public_ip_from_echo("no address here"), None);
     }
 
     #[test]
