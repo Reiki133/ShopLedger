@@ -1,0 +1,11 @@
+<resources>
+    <style name="ShopLedgerBase" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#24684f</item>
+        <item name="android:windowBackground">#f6f7f3</item>
+        <item name="android:navigationBarColor">#19302a</item>
+        <item name="android:statusBarColor">#19302a</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="ShopLedgerTheme" parent="ShopLedgerBase" />
+</resources>
