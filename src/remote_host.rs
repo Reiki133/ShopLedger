@@ -553,7 +553,7 @@ pub(crate) async fn serve_https(
     }
 }
 
-fn set_password(directory: &Path, username: &str, password: &str) -> Result<(), String> {
+pub(crate) fn set_password(directory: &Path, username: &str, password: &str) -> Result<(), String> {
     if username.is_empty()
         || username.len() > 64
         || !username
@@ -580,6 +580,61 @@ fn set_password(directory: &Path, username: &str, password: &str) -> Result<(), 
     registry::private_directory(directory, true)?;
     let _lock = registry::registry_lock(directory)?;
     registry::atomic_registry_write(&directory.join("credentials.json"), &bytes)
+}
+
+pub(crate) struct DesktopHost {
+    pub(crate) addr: std::net::SocketAddr,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    worker: Option<std::thread::JoinHandle<Result<(), String>>>,
+}
+
+impl DesktopHost {
+    pub(crate) fn start(state: &Path, company: &Path, port: u16) -> Result<Self, String> {
+        let mut host = Host::open(state.into())?;
+        let company = fs::canonicalize(company).map_err(|e| format!("Cannot locate company: {e}"))?;
+        Store::read_backup(&company).map_err(|e| format!("Cannot read company: {e}"))?;
+        // The desktop holds an editable copy of the books. Do not enable a second writer.
+        host.company = Some(Arc::new(company));
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+        let listener = std::net::TcpListener::bind(addr)
+            .map_err(|e| format!("Cannot listen on {addr}: {e}"))?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all()
+            .build().map_err(|e| e.to_string())?;
+        let listener = {
+            let _runtime = runtime.enter();
+            tokio::net::TcpListener::from_std(listener).map_err(|e| e.to_string())?
+        };
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let worker = std::thread::Builder::new().name("shopledger-host".into()).spawn(move || {
+            let result = runtime.block_on(async {
+                tokio::select! {
+                    _ = stopped => Ok(()),
+                    result = axum::serve(listener, router(host)) => result.map_err(|e| e.to_string()),
+                }
+            });
+            runtime.shutdown_timeout(Duration::from_secs(1));
+            result
+        }).map_err(|e| e.to_string())?;
+        Ok(Self { addr, stop: Some(stop), worker: Some(worker) })
+    }
+
+    pub(crate) fn finished(&self) -> bool {
+        self.worker.as_ref().is_some_and(|worker| worker.is_finished())
+    }
+
+    pub(crate) fn stop(&mut self) -> Result<(), String> {
+        if let Some(stop) = self.stop.take() { let _ = stop.send(()); }
+        if let Some(worker) = self.worker.take() {
+            worker.join().map_err(|_| "Remote host stopped unexpectedly")??;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for DesktopHost {
+    fn drop(&mut self) { let _ = self.stop(); }
 }
 
 fn random<const N: usize>() -> Result<[u8; N], String> {
@@ -2187,6 +2242,26 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
     use serde_json::{json, Value};
     use tower::ServiceExt;
+
+    #[test]
+    fn desktop_host_binds_only_to_loopback_and_stops_on_drop() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("private");
+        let company = directory.path().join("books.sqlite");
+        Store::open(company.clone()).unwrap().save(&Data::demo()).unwrap();
+        assert!(DesktopHost::start(&state, &company, 0).is_err());
+        set_password(&state, "owner", "desktop-host-test-password").unwrap();
+        let host = DesktopHost::start(&state, &company, 0).unwrap();
+        let addr = host.addr;
+        assert_eq!(addr.ip(), Ipv4Addr::LOCALHOST);
+        let client = reqwest::blocking::Client::builder().no_proxy()
+            .timeout(Duration::from_secs(3)).build().unwrap();
+        let response = client.get(format!("http://{addr}/v1/company/overview")).send().unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(DesktopHost::start(&state, &company, addr.port()).is_err());
+        drop(host);
+        assert!(std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_err());
+    }
 
     async fn request(
         router: &Router,

@@ -90,14 +90,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
 }
 
 #[derive(Serialize)]
-struct InventoryRow {
-    id: String,
-    label: String,
-    status: &'static str,
-    expires_at: Option<DateTime<Utc>>,
+pub(crate) struct InventoryRow {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) status: &'static str,
+    pub(crate) expires_at: Option<DateTime<Utc>>,
 }
 
-fn inventory(state: &Path, now: DateTime<Utc>) -> Result<Vec<InventoryRow>, String> {
+pub(crate) fn inventory(state: &Path, now: DateTime<Utc>) -> Result<Vec<InventoryRow>, String> {
     private_directory(state, false)?;
     let _lock = registry_lock(state)?;
     let mut rows = Vec::new();
@@ -247,7 +247,7 @@ pub(crate) fn issue(
     Ok((id, payload, expires_at))
 }
 
-fn cancel(state: &Path, id: &str) -> Result<(), String> {
+pub(crate) fn cancel(state: &Path, id: &str) -> Result<(), String> {
     let id = checked_id(id)?;
     private_directory(state, false)?;
     let _lock = registry_lock(state)?;

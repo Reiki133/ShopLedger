@@ -697,6 +697,7 @@ impl ShopApp {
         match self.work.companies.set_active(id) {
             Ok((s, d)) => {
                 self.stash_company_tabs(&previous_company);
+                self.desktop_host = Default::default();
                 self.work.share = None;
                 self.store = Some(s);
                 self.d = d;

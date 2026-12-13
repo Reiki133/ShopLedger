@@ -325,7 +325,11 @@ fn parse_catalog_package_line(line: &EditLine) -> Option<Line> {
     })
 }
 
+#[path = "desktop_host_ui.rs"]
+mod desktop_host_ui;
+
 pub struct ShopApp {
+    desktop_host: desktop_host_ui::HostControls,
     nav: navigation_ui::Navigation,
     search_groups: navigation_ui::SearchGroups,
     popup_fullscreen: bool,
@@ -507,6 +511,7 @@ impl ShopApp {
         work.account = d.ops.bank.clone();
         work.invoice_number = String::new();
         Self {
+            desktop_host: Default::default(),
             nav: Default::default(),
             search_groups: Default::default(),
             popup_fullscreen: false,
@@ -2562,18 +2567,6 @@ impl ShopApp {
             });
         }
         ui.add_space(12.);
-        card().show(ui, |ui| {
-            ui.label(RichText::new("Remote access").size(18.).strong());
-            muted(ui, "Connect to a hosted company in a separate window. The local company stays open.");
-            if ui.button("Connect to ShopLedger Server").clicked() {
-                if let Err(error) = std::env::current_exe().and_then(|exe| {
-                    std::process::Command::new(exe).arg("--remote").spawn()
-                }) {
-                    self.error = format!("Could not open remote sign-in: {error}");
-                }
-            }
-        });
-        ui.add_space(12.);
         card().show(ui,|ui|{ui.label(RichText::new("Business information").size(18.).strong());field(ui,"Shop name",&mut self.settings.shop);field(ui,"Address",&mut self.settings.address);field(ui,"Phone",&mut self.settings.phone);field(ui,"Email",&mut self.settings.email);field(ui,"HST registration number",&mut self.settings.hst_number);ui.add_space(8.);ui.label(RichText::new(format!("Ontario HST · {:.2}% current rate (regular method)",self.d.tax_rate(&today()) as f64/100.)).strong());muted(ui,"The tax rate is stored on each invoice. Effective-dated rates are managed below and frozen on posted invoices.");ui.add_space(12.);ui.label("Lawyer-reviewed footer wording (prints verbatim)");ui.add(TextEdit::multiline(&mut self.settings.legal).desired_rows(4).desired_width(f32::INFINITY));ui.add_space(10.);field(ui,"Soft lock through (YYYY-MM-DD, or blank)",&mut self.settings.lock_date);if primary(ui,"Save settings").clicked(){if !self.settings.lock_date.is_empty()&&!date_valid(&self.settings.lock_date){self.error="Enter a valid lock date".into()}else{let s=self.settings.clone();self.commit(|d|{d.settings=s;d.log("Business settings updated");Ok(())});}}});
         ui.add_space(18.);
         card().show(ui, |ui| {
@@ -2606,7 +2599,7 @@ impl ShopApp {
 
     fn settings_workspace(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            for (index, label) in ["Business & data", "Billing & operations"]
+            for (index, label) in ["Business & data", "Billing & operations", "Remote access"]
                 .iter()
                 .enumerate()
             {
@@ -2621,6 +2614,20 @@ impl ShopApp {
         ui.add_space(12.);
         if self.settings_tab == 0 {
             self.settings(ui);
+        } else if self.settings_tab == 2 {
+            self.desktop_host.show(ui, self.store.as_ref());
+            ui.add_space(12.);
+            card().show(ui, |ui| {
+                ui.heading("Connect to another host");
+                muted(ui, "Open a remote company in a separate window without closing your local company.");
+                if ui.button("Connect to ShopLedger Server").clicked() {
+                    if let Err(error) = std::env::current_exe().and_then(|exe| {
+                        std::process::Command::new(exe).arg("--remote").spawn()
+                    }) {
+                        self.error = format!("Could not open remote sign-in: {error}");
+                    }
+                }
+            });
         } else {
             self.header(
                 ui,
