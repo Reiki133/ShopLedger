@@ -905,6 +905,11 @@ impl ShopApp {
             _ => None,
         }
     }
+    pub(super) fn has_other_open_editors(&self) -> bool {
+        self.nav.tabs.iter().enumerate().any(|(index, tab)| {
+            index != self.nav.active && editing(&tab.current)
+        })
+    }
     fn open_search_target(&mut self, target: Target, new_tab: bool) {
         self.open_record(target.clone(), new_tab);
         match target {

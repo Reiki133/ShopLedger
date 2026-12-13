@@ -330,6 +330,7 @@ mod desktop_host_ui;
 
 pub struct ShopApp {
     desktop_host: desktop_host_ui::HostControls,
+    next_books_refresh: std::time::Instant,
     nav: navigation_ui::Navigation,
     search_groups: navigation_ui::SearchGroups,
     popup_fullscreen: bool,
@@ -512,6 +513,7 @@ impl ShopApp {
         work.invoice_number = String::new();
         Self {
             desktop_host: Default::default(),
+            next_books_refresh: std::time::Instant::now(),
             nav: Default::default(),
             search_groups: Default::default(),
             popup_fullscreen: false,
@@ -591,6 +593,36 @@ impl ShopApp {
             appearance_custom,
         }
     }
+    fn can_refresh_books(&self) -> bool {
+        self.dialog.is_empty() && !self.pending_workspace_close && !self.has_other_open_editors()
+    }
+
+    fn refresh_saved_books(&mut self) -> Result<bool, String> {
+        if !self.can_refresh_books() { return Ok(false); }
+        let Some(store) = &self.store else { return Ok(false) };
+        let Some(mut data) = store.load_if_changed()? else { return Ok(false) };
+        data.normalize();
+        self.settings = data.settings.clone();
+        self.settings_invoice_start = data.ops.invoice_start;
+        self.d = data;
+        self.invalidate_record_search();
+        Ok(true)
+    }
+
+    fn poll_saved_books(&mut self, ctx: &Context) {
+        // Only poll on browsing pages without inline editors.
+        if self.store.is_none() || !matches!(self.page, 0 | 1) || !self.can_refresh_books() { return; }
+        let now = std::time::Instant::now();
+        let interval = std::time::Duration::from_secs(2);
+        if now >= self.next_books_refresh {
+            self.next_books_refresh = now + interval;
+            if let Ok(true) = self.refresh_saved_books() {
+                self.notice = "Loaded new records from the saved company".into();
+            }
+        }
+        ctx.request_repaint_after(self.next_books_refresh.saturating_duration_since(now));
+    }
+
     fn commit(&mut self, action: impl FnOnce(&mut Data) -> Result<(), String>) {
         if self
             .work
@@ -2617,19 +2649,10 @@ impl ShopApp {
         } else if self.settings_tab == 2 {
             let archived = self.work.companies.current().is_some_and(|company| company.archived);
             self.desktop_host.show(ui, self.store.as_ref(), archived);
-            if self.dialog.is_empty() && self.store.is_some() && ui.button("Reload saved company records").clicked() {
-                let result = Store::open(self.store.as_ref().unwrap().path.clone()).and_then(|store| {
-                    let mut data = store.load()?.ok_or("No saved company records found")?;
-                    data.normalize();
-                    Ok((store, data))
-                });
-                match result {
-                    Ok((store, data)) => {
-                        self.settings = data.settings.clone();
-                        self.d = data;
-                        self.store = Some(store);
-                        self.invalidate_record_search();
-                        self.notice = "Loaded the latest saved records".into();
+            if self.store.is_some() && ui.add_enabled(self.can_refresh_books(), Button::new("Reload saved company records")).clicked() {
+                match self.refresh_saved_books() {
+                    Ok(changed) => {
+                        self.notice = if changed { "Loaded the latest saved records" } else { "Company records are already up to date" }.into();
                         self.error.clear();
                     }
                     Err(error) => self.error = error,
@@ -4461,6 +4484,7 @@ impl ShopApp {
 impl eframe::App for ShopApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_jobs(ctx);
+        self.poll_saved_books(ctx);
         self.periodic_work(ctx);
         self.frames += 1;
         if let Some(path) = &self.shot {

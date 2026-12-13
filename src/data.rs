@@ -1151,6 +1151,27 @@ impl Store {
                 .map_err(|e| format!("Database could not be read; original preserved: {e}"))
         }
     }
+    pub(crate) fn load_if_changed(&self) -> Result<Option<Data>, String> {
+        // Read the revision and books in the same SQLite snapshot.
+        self.exec("BEGIN;")?;
+        let result = (|| {
+            let revision = self.query("SELECT revision FROM business WHERE id=1")?
+                .parse::<i64>().map_err(|_| "Missing saved company revision")?;
+            let changed = if revision == self.revision.get() {
+                None
+            } else {
+                Some(self.load()?.ok_or("No saved company records found")?)
+            };
+            self.exec("COMMIT;")?;
+            self.revision.set(revision);
+            Ok(changed)
+        })();
+        if result.is_err() {
+            let _ = self.exec("ROLLBACK;");
+        }
+        result
+    }
+
     pub fn save(&self, d: &Data) -> Result<(), String> {
         if self.readonly {
             return Err("This file is open read-only".into());
@@ -1801,6 +1822,33 @@ mod tests {
         .unwrap();
         assert_eq!(d.account("HST payable", "0000", "9999"), 0);
         assert_eq!(d.hst_activity("0000", "9999"), (1300, 0, 1));
+    }
+    #[test]
+    fn load_if_changed_picks_up_another_writers_saved_invoice() {
+        let dir = std::env::temp_dir().join(format!(
+            "shopledger-refresh-test-{}-{}",
+            std::process::id(),
+            Local::now().timestamp_nanos_opt().unwrap()
+        ));
+        let path = dir.join("live.sqlite");
+        let desktop = Store::open(path.clone()).unwrap();
+        desktop.save(&books()).unwrap();
+        assert!(desktop.load_if_changed().unwrap().is_none());
+
+        let host = Store::open(path.clone()).unwrap();
+        let mut remote = host.load().unwrap().unwrap();
+        remote.issue(sale("INV-REMOTE", 10000)).unwrap();
+        host.save(&remote).unwrap();
+        drop(host);
+
+        let loaded = desktop
+            .load_if_changed()
+            .unwrap()
+            .expect("the saved remote invoice should be detected");
+        assert!(loaded.invoices.iter().any(|i| i.number == "INV-REMOTE"));
+        assert!(desktop.load_if_changed().unwrap().is_none());
+        drop(desktop);
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn backup_contains_committed_data_from_uncheckpointed_wal() {

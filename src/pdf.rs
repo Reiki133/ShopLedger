@@ -390,6 +390,56 @@ struct BrandPage<'a> {
     reference: String,
     statement: Option<&'a Statement>,
 }
+fn wrap_words(value: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut out = Vec::new();
+    for line in value.lines() {
+        if line.trim().is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        if line.chars().count() <= width {
+            out.push(line.to_string());
+            continue;
+        }
+        let mut current = String::new();
+        let mut current_len = 0usize;
+        for word in line.split_whitespace() {
+            let word_len = word.chars().count();
+            if word_len > width {
+                if !current.is_empty() {
+                    out.push(std::mem::take(&mut current));
+                }
+                let chars: Vec<char> = word.chars().collect();
+                let mut start = 0;
+                while chars.len() - start > width {
+                    out.push(chars[start..start + width].iter().collect());
+                    start += width;
+                }
+                current = chars[start..].iter().collect();
+                current_len = chars.len() - start;
+            } else if current.is_empty() {
+                current.push_str(word);
+                current_len = word_len;
+            } else if current_len + 1 + word_len <= width {
+                current.push(' ');
+                current.push_str(word);
+                current_len += 1 + word_len;
+            } else {
+                out.push(std::mem::take(&mut current));
+                current.push_str(word);
+                current_len = word_len;
+            }
+        }
+        if !current.is_empty() {
+            out.push(current);
+        }
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
 pub fn write_pages(path: &Path, lines: &[String]) -> Result<(), String> {
     write_document(path, lines, None)
 }
@@ -422,22 +472,7 @@ fn render_document(
         .collect::<Vec<_>>();
     let font_bytes = include_bytes!("../assets/DejaVuSansMono.ttf");
     let face = ttf_parser::Face::parse(font_bytes, 0).map_err(|_| "Unable to load PDF font")?;
-    let wrap = |value: &str, width: usize| -> Vec<String> {
-        value
-            .lines()
-            .flat_map(|line| {
-                if line.is_empty() {
-                    vec![String::new()]
-                } else {
-                    line.chars()
-                        .collect::<Vec<_>>()
-                        .chunks(width)
-                        .map(|c| c.iter().collect())
-                        .collect()
-                }
-            })
-            .collect()
-    };
+    let wrap = |value: &str, width: usize| wrap_words(value, width);
     let layout = brand.map(|b| b.style.layout.as_str()).unwrap_or("Plain");
     let compact = layout == "Compact";
     let modern = layout == "Modern";
@@ -480,16 +515,15 @@ fn render_document(
         if s.is_empty() {
             expanded.push(String::new());
         } else {
-            for chunk in s
-                .chars()
-                .collect::<Vec<_>>()
-                .chunks(if brand.is_some() && index == 0 {
+            for chunk in wrap_words(
+                s,
+                if brand.is_some() && index == 0 {
                     48
                 } else {
                     ((516. / (body_size * 0.603)) as usize).min(80)
-                })
-            {
-                expanded.push(chunk.iter().collect::<String>());
+                },
+            ) {
+                expanded.push(chunk);
             }
         }
     }
@@ -1352,5 +1386,46 @@ mod branding_tests {
             .parse()
             .unwrap();
         assert!(pages > 2);
+    }
+    #[test]
+    fn wrap_words_never_splits_a_word_unless_it_exceeds_the_line() {
+        assert_eq!(
+            wrap_words("alpha beta gamma delta", 10),
+            vec!["alpha beta", "gamma", "delta"]
+        );
+        assert_eq!(
+            wrap_words("abcdefghijklm nop", 5),
+            vec!["abcde", "fghij", "klm", "nop"]
+        );
+        assert_eq!(wrap_words("short line", 10), vec!["short line"]);
+        assert_eq!(wrap_words("one\n\ntwo words here", 10), vec!["one", "", "two words", "here"]);
+    }
+    #[test]
+    fn long_invoice_note_prints_with_words_intact() {
+        let (d, mut i) = fixture(false);
+        i.note = "Please return to retorque the lug nuts after driving forty kilometres \
+                  and check the torque again before the next long trip."
+            .replace("  ", " ");
+        let scene = invoice_scene(&d, &i).unwrap();
+        let texts: Vec<String> = scene
+            .pages
+            .iter()
+            .flat_map(|page| page.iter())
+            .filter_map(|draw| match draw {
+                Draw::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        let notes_at = texts.iter().position(|t| t == "NOTES").unwrap();
+        let printed_words: Vec<&str> = texts[notes_at + 1..]
+            .iter()
+            .flat_map(|t| t.split_whitespace())
+            .collect();
+        let note_words: Vec<&str> = i.note.split_whitespace().collect();
+        assert_eq!(
+            &printed_words[..note_words.len()],
+            note_words.as_slice(),
+            "note words were split across printed lines: {printed_words:?}"
+        );
     }
 }
