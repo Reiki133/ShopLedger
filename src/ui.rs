@@ -4473,6 +4473,13 @@ impl eframe::App for ShopApp {
         }
         self.ensure_navigation();
         self.navigation_shortcuts(ctx);
+        self.sidebar(ctx);
+        self.workspace(ctx);
+    }
+}
+
+impl ShopApp {
+    fn sidebar(&mut self, ctx: &Context) {
         SidePanel::left("sidebar")
             .exact_width(224.)
             .resizable(false)
@@ -4481,7 +4488,14 @@ impl eframe::App for ShopApp {
                     .fill(Color32::from_rgb(25, 48, 42))
                     .inner_margin(18),
             )
-            .show(ctx, |ui| {
+            .show(ctx, |ui| self.scrollable_sidebar(ui));
+    }
+
+    fn scrollable_sidebar(&mut self, ui: &mut Ui) {
+        ScrollArea::vertical()
+            .id_salt("sidebar_navigation")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
                 ui.add_space(16.);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(32., 32.), Sense::hover());
@@ -4543,7 +4557,7 @@ impl eframe::App for ShopApp {
                 if nav(ui, "⚙", "Settings & data", self.page == 8) {
                     self.navigate_sidebar(8);
                 }
-                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                ui.vertical(|ui| {
                     ui.add_space(18.);
                     ui.horizontal(|ui| {
                         avatar(ui, "Maple Street", 30.);
@@ -4582,6 +4596,9 @@ impl eframe::App for ShopApp {
                         });
                 });
             });
+    }
+
+    fn workspace(&mut self, ctx: &Context) {
         TopBottomPanel::top("topbar")
             .exact_height(72.)
             .frame(
@@ -5449,6 +5466,44 @@ mod tests {
         });
         assert!(has("Newer snapshot"));
         assert!(!has("Older snapshot"));
+    }
+
+    #[test]
+    fn short_sidebar_scrolls_to_settings_without_footer_overlap() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        let mut frame = |events| ctx.run(RawInput {
+            events,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1080., 740.))),
+            ..Default::default()
+        }, |ctx| app.sidebar(ctx));
+        let visible_label = |output: &FullOutput, label: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.job.text == label => {
+                    let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                    shape.clip_rect.contains_rect(bounds).then_some(bounds)
+                }
+                _ => None,
+            })
+        };
+        let top = frame(vec![]);
+        assert!(visible_label(&top, "Overview").is_some());
+        assert!(visible_label(&top, "Settings & data").is_none());
+
+        let pointer = pos2(120., 450.);
+        frame(vec![Event::PointerMoved(pointer)]);
+        frame(vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0., -1800.),
+            modifiers: Modifiers::NONE,
+        }]);
+        let bottom = frame(vec![]);
+        let settings = visible_label(&bottom, "Settings & data").expect("scrolled to Settings");
+        let footer = visible_label(&bottom, "Built for your shop.").expect("scrolled to footer");
+        assert!(settings.bottom() < footer.top());
+
+        click_catalog_button(&mut frame, "Settings & data");
+        assert_eq!(app.page, 8);
     }
 
     fn click_catalog_button(frame: &mut impl FnMut(Vec<Event>) -> FullOutput, label: &str) {
