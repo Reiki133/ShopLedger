@@ -40,6 +40,39 @@ public class RemoteApiTest {
         assertThrows(IllegalArgumentException.class, () -> RemoteApi.parsePairing(lan.substring(0, lan.length() - 1), "owner"));
     }
 
+    @Test public void parsesQrPayloadSecretKeyAndTypedAddress() {
+        String qr = "shopledger-pair-v1|lan|192.168.1.20|8765|" + ID + "|" + SECRET + "|" + PIN;
+        RemoteApi.Pairing pairing = RemoteApi.parsePairing(" " + qr + "\n", "owner");
+        assertEquals("https://192.168.1.20:8765/", pairing.profile().server());
+        assertEquals(ID, pairing.profile().id());
+        assertEquals(PIN, pairing.profile().pin());
+        assertEquals(SECRET, pairing.secret());
+        assertThrows(IllegalArgumentException.class,
+                () -> RemoteApi.parsePairing(qr.replace("|lan|", "|direct|"), "owner"));
+        assertThrows(IllegalArgumentException.class,
+                () -> RemoteApi.parsePairing(qr.replace("8765", "70000"), "owner"));
+
+        RemoteApi.PairingFields fields = RemoteApi.pairingFields(qr);
+        assertEquals("192.168.1.20", fields.ip());
+        assertEquals("8765", fields.port());
+        assertEquals(SECRET, fields.secret());
+
+        String secretKey = ID + "-" + SECRET;
+        assertEquals(new RemoteApi.PairingFields("", "", SECRET), RemoteApi.pairingFields(secretKey));
+        RemoteApi.Pairing manual = RemoteApi.pairingFor("192.168.1.20", "8765", secretKey, "owner");
+        assertEquals("https://192.168.1.20:8765/", manual.profile().server());
+        assertEquals("", manual.profile().pin());
+        assertEquals(SECRET, manual.secret());
+        assertEquals("https://8.8.4.4:10443/",
+                RemoteApi.pairingFor("8.8.4.4", "10443", ID + SECRET, "owner").profile().server());
+        assertThrows(IllegalArgumentException.class,
+                () -> RemoteApi.pairingFor("999.1.1.1", "8765", secretKey, "owner"));
+        assertThrows(IllegalArgumentException.class,
+                () -> RemoteApi.pairingFor("192.168.1.20", "0", secretKey, "owner"));
+        assertThrows(IllegalArgumentException.class,
+                () -> RemoteApi.pairingFor("192.168.1.20", "8765", "not-a-secret", "owner"));
+    }
+
     @Test public void enforcesCanonicalHttpsOrigin() {
         assertEquals("https://books.example.com:8443/", RemoteApi.checkOrigin("https://books.example.com:8443/"));
         for (String invalid : new String[]{"http://books.example.com/", "https://books.example.com", "https://books.example.com:443/",

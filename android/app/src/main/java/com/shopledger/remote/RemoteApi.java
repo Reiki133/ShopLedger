@@ -25,6 +25,7 @@ import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -98,9 +99,97 @@ final class RemoteApi {
 
     record Pairing(Profile profile, String secret) {}
 
+    private static final String PAIR_QR = "shopledger-pair-v1|";
+
+    /** Certificate fingerprint seen on the first connection to a typed address. */
+    static final AtomicReference<String> FIRST_USE_PIN = new AtomicReference<>();
+
+    record PairingFields(String ip, String port, String secret) {}
+
+    private static String originFor(String ip, int port) {
+        return port == 443 ? "https://" + ip + "/" : "https://" + ip + ":" + port + "/";
+    }
+
+    private static int parsePort(String text) {
+        int port;
+        try {
+            port = Integer.parseInt(text.trim());
+        } catch (RuntimeException ignored) {
+            throw new IllegalArgumentException("Enter a port between 1 and 65535.");
+        }
+        if (port < 1 || port > 65535) throw new IllegalArgumentException("Enter a port between 1 and 65535.");
+        return port;
+    }
+
+    private static String[] secretKeyParts(String text) {
+        String trimmed = text.trim();
+        if (trimmed.matches("[a-f0-9]{32}-[a-f0-9]{64}")) {
+            return new String[]{trimmed.substring(0, 32), trimmed.substring(33)};
+        }
+        if (trimmed.matches("[a-f0-9]{96}")) {
+            return new String[]{trimmed.substring(0, 32), trimmed.substring(32)};
+        }
+        throw new IllegalArgumentException("Enter the secret key from the host, or scan its QR code.");
+    }
+
+    private static Pairing parsePairQr(String invite, String username) {
+        String[] parts = invite.substring(PAIR_QR.length()).split("\\|", -1);
+        if (parts.length != 6) throw new IllegalArgumentException("This QR code is not a ShopLedger pairing code.");
+        String mode = parts[0], ip = parts[1], id = parts[3], secret = parts[4], pin = parts[5];
+        requireHex(id, 32);
+        requireHex(secret, 64);
+        requireHex(pin, 64);
+        int[] addr = literalIpv4(ip);
+        if (mode.equals("direct")) {
+            if (!publicIpv4(addr)) throw new IllegalArgumentException("Direct pairing requires a public IPv4 address.");
+        } else if (mode.equals("lan")) {
+            if (!lanIpv4(addr)) throw new IllegalArgumentException("LAN pairing requires a private LAN or VPN IPv4 address.");
+        } else {
+            throw new IllegalArgumentException("This QR code is not a ShopLedger pairing code.");
+        }
+        return new Pairing(new Profile(originFor(ip, parsePort(parts[2])), id, username, pin), secret);
+    }
+
+    /** Splits any pairing text (QR payload, link, or bare secret key) into fillable fields. */
+    static PairingFields pairingFields(String input) {
+        String text = input.trim();
+        try {
+            return new PairingFields("", "", secretKeyParts(text)[1]);
+        } catch (IllegalArgumentException ignored) { }
+        Pairing parsed = parsePairing(text, "pairing");
+        URI uri = URI.create(parsed.profile().server());
+        String port = uri.getPort() == -1 ? "443" : Integer.toString(uri.getPort());
+        return new PairingFields(uri.getHost(), port, parsed.secret());
+    }
+
+    /**
+     * Builds a pairing from typed fields. A bare secret key carries no address,
+     * so the typed IP and port supply it; full links and QR payloads still work
+     * when pasted into the secret field.
+     */
+    static Pairing pairingFor(String ip, String portText, String secretText, String username) {
+        String text = secretText.trim();
+        if (text.startsWith(PAIR_QR) || text.startsWith("{") || text.contains("#")) {
+            return parsePairing(text, username);
+        }
+        String[] parts = secretKeyParts(text);
+        String host = ip.trim();
+        int[] addr;
+        try {
+            addr = literalIpv4(host);
+        } catch (IllegalArgumentException ignored) {
+            throw new IllegalArgumentException("Enter the shop computer's IPv4 address.");
+        }
+        if (!lanIpv4(addr) && !publicIpv4(addr)) {
+            throw new IllegalArgumentException("Enter a private or public IPv4 address, not a reserved one.");
+        }
+        return new Pairing(new Profile(originFor(host, parsePort(portText)), parts[0], username), parts[1]);
+    }
+
     static Pairing parsePairing(String input, String username) {
         String invite = input.trim();
         if (utf8(invite).length > 4096) throw new IllegalArgumentException("The pairing invitation is too large.");
+        if (invite.startsWith(PAIR_QR)) return parsePairQr(invite, username);
         int split = invite.indexOf('#');
         if (split >= 0 && !invite.startsWith("{")) {
             String fragment = invite.substring(split + 1);
@@ -204,21 +293,21 @@ final class RemoteApi {
         return remember && saved != null && invitation.trim().isEmpty() && saved.username().equals(username);
     }
 
-    Connection connect(String invitation, String username, String password, boolean remember) throws Exception {
+    Connection connect(String ip, String port, String secretText, String username, String password, boolean remember) throws Exception {
         Profile saved = savedProfile();
         Profile profile;
         String secret = null;
-        if (invitation.trim().isEmpty()) {
-            if (saved == null) throw new IllegalArgumentException("Paste a device invitation from your host.");
+        if (secretText.trim().isEmpty()) {
+            if (saved == null) throw new IllegalArgumentException("Scan the QR code, or enter the shop IP address, port and secret key.");
             profile = new Profile(saved.server(), saved.id(), username, saved.pin());
         } else {
-            Pairing parsed = parsePairing(invitation, username);
+            Pairing parsed = pairingFor(ip, port, secretText, username);
             profile = parsed.profile();
             secret = parsed.secret();
         }
         boolean usingSaved = password.isEmpty();
         if (usingSaved) {
-            if (!canUseSavedPassword(saved, invitation, username, remember) || !hasSavedPassword()) {
+            if (!canUseSavedPassword(saved, secretText, username, remember) || !hasSavedPassword()) {
                 throw new IllegalArgumentException("Enter the server password to connect.");
             }
             password = readPassword(profile);
@@ -235,6 +324,7 @@ final class RemoteApi {
             Arrays.fill(seed, (byte) 0);
         }
         if (secret != null) {
+            FIRST_USE_PIN.set(null);
             String publicKey = hex(key.generatePublicKey().getEncoded());
             JSONObject request = MainActivity.obj("id", profile.id(), "secret", secret, "public_key", publicKey,
                     "signature", sign(key, enrollmentProof(profile, secret, publicKey)));
@@ -244,6 +334,11 @@ final class RemoteApi {
             } catch (HttpError error) {
                 // A used invitation can only recover with its original key and a valid sign-in.
                 if (error.code != 401) throw error;
+            }
+            // A typed address pins the certificate it first connected to; every
+            // later connection (including the sign-in below) must present it.
+            if (profile.pin().isEmpty() && FIRST_USE_PIN.get() != null) {
+                profile = new Profile(profile.server(), profile.id(), profile.username(), FIRST_USE_PIN.get());
             }
         }
         String challenge;
@@ -440,14 +535,27 @@ final class RemoteApi {
             throw new IllegalArgumentException("Invalid ShopLedger endpoint.");
         }
         var url = URI.create(profile.server() + path.substring(1)).toURL();
-        HttpsURLConnection http = (HttpsURLConnection) (profile.pin().isEmpty()
-                ? url.openConnection() : url.openConnection(Proxy.NO_PROXY));
+        boolean pinned = !profile.pin().isEmpty();
+        boolean literalIp = false;
         try {
-            if (!profile.pin().isEmpty()) {
+            literalIpv4(URI.create(profile.server()).getHost());
+            literalIp = true;
+        } catch (RuntimeException ignored) { }
+        HttpsURLConnection http = (HttpsURLConnection) ((pinned || literalIp)
+                ? url.openConnection(Proxy.NO_PROXY) : url.openConnection());
+        try {
+            if (pinned) {
                 SSLContext tls = SSLContext.getInstance("TLS");
                 tls.init(null, new TrustManager[]{new PinnedTrust(profile.pin())}, null);
                 http.setSSLSocketFactory(tls.getSocketFactory());
                 // Leave hostname verification enabled: the certificate must also match this IP.
+            } else if (literalIp) {
+                // First connection to a typed IP address: accept and remember the
+                // certificate for pinning. Hostname verification still requires
+                // the certificate to name this exact IP address.
+                SSLContext tls = SSLContext.getInstance("TLS");
+                tls.init(null, new TrustManager[]{new FirstUseTrust()}, null);
+                http.setSSLSocketFactory(tls.getSocketFactory());
             }
             http.setInstanceFollowRedirects(false);
             http.setUseCaches(false);
@@ -481,6 +589,24 @@ final class RemoteApi {
             try {
                 String actual = hex(MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded()));
                 if (!MessageDigest.isEqual(utf8(pin), utf8(actual))) throw new CertificateException("ShopLedger host certificate does not match the pairing link.");
+            } catch (java.security.NoSuchAlgorithmException error) {
+                throw new CertificateException(error);
+            }
+        }
+
+        @Override public void checkClientTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+            throw new CertificateException("Client TLS certificates are not used by ShopLedger.");
+        }
+
+        @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+    }
+
+    static final class FirstUseTrust implements X509TrustManager {
+        @Override public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+            if (chain == null || chain.length == 0) throw new CertificateException("Missing ShopLedger host certificate.");
+            chain[0].checkValidity();
+            try {
+                FIRST_USE_PIN.set(hex(MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded())));
             } catch (java.security.NoSuchAlgorithmException error) {
                 throw new CertificateException(error);
             }

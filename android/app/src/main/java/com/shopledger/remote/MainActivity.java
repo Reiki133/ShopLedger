@@ -62,6 +62,8 @@ public final class MainActivity extends Activity {
     private AlertDialog busy;
     private Consumer<Uri> filePicked;
     private EditText pairField;
+    private EditText pairIpField;
+    private EditText pairPortField;
     LinearLayout body;
     JSONObject overview = new JSONObject();
     private int navTab = -1;
@@ -202,6 +204,18 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("Discard", (dialog, which) -> action(destination)).show();
     }
 
+    /** Fills the address, port and secret fields from a scanned QR code or pasted pairing text. */
+    private void applyPairingText(String text) {
+        try {
+            RemoteApi.PairingFields fields = RemoteApi.pairingFields(text);
+            if (pairField != null) pairField.setText(fields.secret());
+            if (pairIpField != null && !fields.ip().isEmpty()) pairIpField.setText(fields.ip());
+            if (pairPortField != null && !fields.port().isEmpty()) pairPortField.setText(fields.port());
+        } catch (IllegalArgumentException ignored) {
+            if (pairField != null) pairField.setText(text.trim());
+        }
+    }
+
     private void login() {
         setNavTab(-1);
         screen("Connect to your shop", null);
@@ -210,23 +224,34 @@ public final class MainActivity extends Activity {
         if (profile == null) text("Start the server in ShopLedger on your computer. Scan its QR code to approve this phone.");
         else summaryCard("Approved server", java.net.URI.create(profile.server()).getAuthority(),
                 savedPassword ? "Tap Connect to use the saved password" : "Enter the server password to connect");
-        text("For LAN or VPN pairing, connect to the shop network. For direct access away from the shop, use a direct pairing link for the router's forwarded port.");
+        text("For LAN or VPN pairing, connect to the shop network. For direct access away from the shop, use the router's public IP address and forwarded port, or scan the server QR code.");
         LinearLayout pairing = collapsible("Pair a device", profile == null);
         buttonIn(pairing, "Scan server QR code", () -> startActivityForResult(
                 com.shopledger.remote.qr.QrScannerActivity.createIntent(this), SCAN_QR));
-        EditText invite = fieldIn(pairing, "Pairing link (alternative to scanning)", "");
+        pairing.addView(label("Scanning fills the address, port and secret automatically and verifies the host exactly. Typing an address trusts the first certificate it sees and pins it from then on.", 13, MUTED));
+        EditText addressIp = fieldIn(pairing, "Shop IP address", "");
+        addressIp.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        addressIp.setSaveEnabled(false);
+        addressIp.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        EditText addressPort = fieldIn(pairing, "Port", "8765");
+        addressPort.setInputType(InputType.TYPE_CLASS_NUMBER);
+        addressPort.setSaveEnabled(false);
+        addressPort.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        pairIpField = addressIp;
+        pairPortField = addressPort;
+        EditText invite = fieldIn(pairing, "Secret key (from the host)", "");
         pairField = invite;
         invite.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         invite.setMaxLines(4);
         invite.setSaveEnabled(false);
         invite.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        smallButtonIn(pairing, "Paste pairing link", () -> {
+        smallButtonIn(pairing, "Paste secret key", () -> {
             android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
             ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
             CharSequence text = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).getText();
-            if (text == null || text.length() == 0) throw new IllegalArgumentException("No pairing link on the clipboard.");
-            invite.setText(text.toString().trim());
+            if (text == null || text.length() == 0) throw new IllegalArgumentException("No secret key on the clipboard.");
+            applyPairingText(text.toString());
         });
         EditText username = field("Username", profile == null ? "owner" : profile.username());
         EditText password = secret("Server password");
@@ -238,16 +263,18 @@ public final class MainActivity extends Activity {
             text("Leave the password blank to use the saved password for this pairing and username. Signing out keeps it saved.");
         }
         button("Connect", () -> {
-            String invitation = value(invite), user = value(username).trim(), pass = value(password);
+            String secretText = value(invite), user = value(username).trim(), pass = value(password);
             boolean keep = remember.isChecked();
             if (user.isEmpty()) throw new IllegalArgumentException("Enter the server username.");
-            if (pass.isEmpty() && !(api.hasSavedPassword() && RemoteApi.canUseSavedPassword(profile, invitation, user, keep))) {
+            if (pass.isEmpty() && !(api.hasSavedPassword() && RemoteApi.canUseSavedPassword(profile, secretText, user, keep))) {
                 throw new IllegalArgumentException("Enter the server password to connect.");
             }
             password.setText("");
-            run("Connecting securely...", false, () -> api.connect(invitation, user, pass, keep), connected -> {
+            run("Connecting securely...", false, () -> api.connect(value(addressIp), value(addressPort), secretText, user, pass, keep), connected -> {
                 invite.setText("");
                 pairField = null;
+                pairIpField = null;
+                pairPortField = null;
                 session = connected.session();
                 if (connected.passwordSaveFailed()) message("Connected, but Android could not save the password.");
                 home();
@@ -754,7 +781,10 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request == SCAN_QR) {
             String text = com.shopledger.remote.qr.QrScannerActivity.resultText(data);
-            if (result == RESULT_OK && text != null && pairField != null) pairField.setText(text.trim());
+            if (result == RESULT_OK && text != null && pairField != null) {
+                applyPairingText(text);
+                message("QR code scanned — address, port and secret filled in.");
+            }
             else {
                 String error = com.shopledger.remote.qr.QrScannerActivity.resultError(data);
                 if (error != null) showError(error);

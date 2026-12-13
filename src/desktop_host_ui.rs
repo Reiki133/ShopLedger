@@ -229,25 +229,34 @@ impl HostControls {
                     match remote_invites::issue(&state, &server, label, chrono::Utc::now())
                         .and_then(|(id, invitation, expiry)| {
                             let invitation = Zeroizing::new(invitation);
-                            remote_invites::direct_pairing_link(&invitation, &host.pin, public.is_some()).map(|link| (id, link, expiry))
+                            let secret = remote_invites::pairing_secret(&invitation)?;
+                            let (ip, port) = match public {
+                                Some(ip) => (ip, host.addr.port()),
+                                None => (match host.addr.ip() {
+                                    std::net::IpAddr::V4(ip) => ip,
+                                    std::net::IpAddr::V6(_) => std::net::Ipv4Addr::LOCALHOST,
+                                }, host.addr.port()),
+                            };
+                            let qr = remote_invites::pairing_qr(&invitation, ip, port, &host.pin, public.is_some())?;
+                            Ok((id, secret, qr, expiry))
                         }) {
-                        Ok((_, invitation, expiry)) => {
-                            self.qr_texture = qr_texture(&ui.ctx(), &invitation);
-                            self.invitation = Some(Zeroizing::new(invitation));
-                            self.status = format!("One-time invitation expires {} UTC. Keep it private and share the password separately.", expiry.format("%Y-%m-%d %H:%M"));
+                        Ok((_, secret, qr, expiry)) => {
+                            self.qr_texture = qr_texture(&ui.ctx(), &qr);
+                            self.invitation = Some(Zeroizing::new(secret));
+                            self.status = format!("One-time invitation expires {} UTC. Keep the secret private and share the password separately.", expiry.format("%Y-%m-%d %H:%M"));
                             self.devices = remote_invites::inventory(&state, chrono::Utc::now()).ok();
                         }
                         Err(e) => self.status = e,
                     }
                 }
-                if self.invitation.is_some() && ui.button("Copy pairing link").clicked() {
+                if self.invitation.is_some() && ui.button("Copy secret key").clicked() {
                     ui.ctx().copy_text(self.invitation.as_ref().unwrap().to_string());
-                    self.status = "Pairing link copied. Paste it into the remote app, not a browser, and enter the remote password.".into();
+                    self.status = "Secret key copied. On the device, enter the shop IP address and port, paste this key, and sign in with the remote password. The key works once — keep it private until then.".into();
                 }
                 if let Some(texture) = &self.qr_texture {
                     ui.add_space(6.);
                     ui.image((texture.id(), vec2(260., 260.)));
-                    muted(ui, "Scan this code with the Android app (Pair device), then enter the remote password.");
+                    muted(ui, "Scan this code with the Android app to fill the address, port and secret automatically — or copy the secret key and type the address and port yourself.");
                 }
             }
             if state.is_dir() && ui.button("Refresh devices and invitations").clicked() {

@@ -66,10 +66,48 @@ impl Invitation {
         if input.len() > 4096 {
             return Err("Invitation is too large".into());
         }
+        const INVALID_LINK: &str = "Paste the secret key, a pairing link, or scan the pairing QR payload";
         let invite: Self = if input.starts_with('{') {
             serde_json::from_str(input).map_err(|_| "Paste the full device invitation")?
+        } else if let Some(qr) = input.strip_prefix("shopledger-pair-v1|") {
+            let parts: Vec<&str> = qr.split('|').collect();
+            if parts.len() != 6 {
+                return Err("This is not a ShopLedger pairing QR payload".into());
+            }
+            let [mode, ip, port, id, secret, pin] = parts.as_slice() else { unreachable!() };
+            let ip: std::net::Ipv4Addr = ip.parse().map_err(|_| "Invalid IP address in pairing QR payload")?;
+            let port: u16 = port.parse().ok().filter(|p| *p != 0).ok_or("Invalid port in pairing QR payload")?;
+            match *mode {
+                "direct" => { crate::remote_host::public_ipv4(&ip.to_string())?; }
+                "lan" => {
+                    let [a, b, ..] = ip.octets();
+                    if !(ip.is_private() || ip.is_loopback() || (a == 100 && (64..=127).contains(&b))) {
+                        return Err("LAN pairing requires a private LAN or VPN IPv4 address".into());
+                    }
+                }
+                _ => return Err("This is not a ShopLedger pairing QR payload".into()),
+            }
+            Self {
+                version: 1,
+                server: if port == 443 { format!("https://{ip}/") } else { format!("https://{ip}:{port}/") },
+                id: (*id).into(),
+                secret: (*secret).into(),
+                pin: Some((*pin).into()),
+            }
+        } else if let Some((id, secret)) = input.split_once('-').filter(|(id, secret)| {
+            registry::decode_hex::<16>(id).is_some() && registry::decode_hex::<32>(secret).is_some()
+        }).or_else(|| {
+            registry::decode_hex::<48>(input).map(|_| (&input[..32], &input[32..]))
+        }) {
+            // A bare secret key carries no address; IP and port are typed separately.
+            Self {
+                version: 1,
+                server: String::new(),
+                id: id.into(),
+                secret: secret.into(),
+                pin: None,
+            }
         } else {
-            const INVALID_LINK: &str = "Paste the full ShopLedger pairing link";
             let (server, fragment) = input.split_once('#').ok_or(INVALID_LINK)?;
             let (code, pin) = if let Some(pinned) = fragment
                 .strip_prefix("shopledger-lan-v1-")
@@ -98,11 +136,24 @@ impl Invitation {
             return Err("Invalid device invitation".into());
         }
         registry::checked_id(&invite.id)?;
+        if invite.server.is_empty() {
+            if invite.pin.is_some() {
+                return Err("Invalid device invitation".into());
+            }
+            return Ok(invite);
+        }
         let url = origin(&invite.server)?;
         if let Some(pin) = &invite.pin {
             pinned_identity(&url, pin)?;
         }
         Ok(invite)
+    }
+
+    fn with_manual_address(mut self, ip: &str, port: &str) -> Result<Self, String> {
+        if self.server.is_empty() {
+            self.server = manual_origin(ip, port)?;
+        }
+        Ok(self)
     }
 }
 
@@ -120,6 +171,21 @@ fn origin(server: &str) -> Result<Url, String> {
         return Err("ShopLedger requires a canonical HTTPS server origin".into());
     }
     Ok(url)
+}
+
+fn manual_origin(ip: &str, port: &str) -> Result<String, String> {
+    let ip: std::net::Ipv4Addr = ip.trim().parse()
+        .map_err(|_| "Enter the shop computer's IPv4 address".to_string())?;
+    let [a, b, ..] = ip.octets();
+    if crate::remote_host::public_ipv4(&ip.to_string()).is_err()
+        && !ip.is_private() && !ip.is_loopback()
+        && !(a == 100 && (64..=127).contains(&b))
+    {
+        return Err("Enter a private or public IPv4 address, not a reserved one".into());
+    }
+    let port: u16 = port.trim().parse().ok().filter(|p| *p != 0)
+        .ok_or("Enter a port between 1 and 65535")?;
+    Ok(if port == 443 { format!("https://{ip}/") } else { format!("https://{ip}:{port}/") })
 }
 
 fn pinned_identity(url: &Url, pin: &str) -> Result<([u8; 32], ServerName<'static>), String> {
@@ -201,6 +267,64 @@ impl ServerCertVerifier for PinnedCertificate {
     }
 }
 
+/// Accepts the first certificate seen for a typed address and remembers its
+/// fingerprint so the profile can be pinned from then on.
+#[derive(Debug)]
+struct FirstUseCertificate {
+    captured: Arc<std::sync::Mutex<Option<String>>>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl ServerCertVerifier for FirstUseCertificate {
+    fn verify_server_cert(
+        &self,
+        leaf: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _name: &ServerName<'_>,
+        _ocsp: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        if let Ok(mut slot) = self.captured.lock() {
+            *slot = Some(registry::hex(&Sha256::digest(leaf.as_ref())));
+        }
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(
+            message,
+            cert,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(
+            message,
+            cert,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
 #[derive(Clone)]
 struct RemoteHttp {
     client: Client,
@@ -234,6 +358,32 @@ impl RemoteHttp {
         }
         let client = builder.build().map_err(|_| "Could not initialize HTTPS")?;
         Ok(Self { client, origin })
+    }
+
+    fn new_tofu(profile: &Profile) -> Result<(Self, Arc<std::sync::Mutex<Option<String>>>), String> {
+        let origin = origin(&profile.server)?;
+        let captured = Arc::new(std::sync::Mutex::new(None));
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(|_| "Could not initialize HTTPS")?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(FirstUseCertificate {
+                captured: captured.clone(),
+                provider,
+            }))
+            .with_no_client_auth();
+        tls.resumption = Resumption::disabled();
+        let client = Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+            .no_proxy()
+            .use_preconfigured_tls(tls)
+            .build()
+            .map_err(|_| "Could not initialize HTTPS")?;
+        Ok((Self { client, origin }, captured))
     }
 
     fn request(&self, method: Method, path: &str) -> Result<RequestBuilder, String> {
@@ -357,17 +507,33 @@ fn sign_in(
 }
 
 fn connect(
-    profile: Profile,
+    mut profile: Profile,
     invite: Option<Invitation>,
     password: &str,
 ) -> Result<Connection, String> {
-    let http = RemoteHttp::new(&profile)?;
     let key = device_key(&profile, invite.is_some())?;
+    let first_use = invite.is_some() && profile.pin.is_none();
+    let (mut http, captured) = if first_use {
+        let (http, captured) = RemoteHttp::new_tofu(&profile)?;
+        (http, Some(captured))
+    } else {
+        (RemoteHttp::new(&profile)?, None)
+    };
     if let Some(invite) = invite {
         let response = enroll_device(&http, &profile, invite, password, &key)?;
         // An already-used invite can recover from a lost response only with the original device key.
         if !matches!(response, StatusCode::NO_CONTENT | StatusCode::UNAUTHORIZED) {
             return Err(status(response));
+        }
+        // A typed address pins the certificate it first connected to; the
+        // sign-in below and every later session must present it.
+        if let Some(slot) = &captured {
+            if let Ok(guard) = slot.lock() {
+                if let Some(pin) = guard.clone() {
+                    profile.pin = Some(pin);
+                    http = RemoteHttp::new(&profile)?;
+                }
+            }
         }
     }
     let token = sign_in(&http, &profile, password, &key)?;
@@ -827,6 +993,9 @@ struct RemoteApp {
     bill: BillForm,
     invoice: InvoiceForm,
     invite: Zeroizing<String>,
+    pair_ip: String,
+    pair_port: String,
+    pair_filled_server: String,
     password: Zeroizing<String>,
     username: String,
     error: String,
@@ -1296,6 +1465,7 @@ impl RemoteApp {
                             self.profile = Some(connection.profile.clone());
                             self.connection = Some(connection);
                             self.invite = Zeroizing::new(String::new());
+                            self.pair_filled_server.clear();
                             self.refresh(ctx);
                         }
                         Outcome::Connected(Err(error)) | Outcome::Disconnected(Err(error)) => {
@@ -1719,18 +1889,50 @@ impl RemoteApp {
                         egui::CollapsingHeader::new("Pair with a different server or device invitation")
                             .default_open(!self.invite.is_empty())
                             .show(ui, |ui| {
+                                ui.label("Shop IP address");
+                                ui.text_edit_singleline(&mut self.pair_ip);
+                                ui.label("Port");
+                                ui.add(TextEdit::singleline(&mut self.pair_port).hint_text("8765"));
+                                ui.label("Secret key or pairing link");
                                 ui.add(TextEdit::singleline(&mut *self.invite).password(true)
-                                    .hint_text("Paste a new pairing link").desired_width(ui.available_width()));
+                                    .hint_text("Secret key").desired_width(ui.available_width()));
                             });
                         if !self.invite.is_empty() && ui.button("Use saved connection instead").clicked() {
                             self.invite = Zeroizing::new(String::new());
+                            self.pair_filled_server.clear();
                         }
                     } else {
-                        ui.label("Paste a pairing link from your ShopLedger host, then sign in.");
+                        ui.label("Enter the shop IP address and port, paste the secret key from your ShopLedger host, then sign in. A pairing link or QR payload fills the address in automatically.");
+                        ui.label("Shop IP address");
+                        ui.text_edit_singleline(&mut self.pair_ip);
+                        ui.label("Port");
+                        ui.add(TextEdit::singleline(&mut self.pair_port).hint_text("8765"));
+                        ui.label("Secret key");
                         ui.add(TextEdit::singleline(&mut *self.invite).password(true)
-                            .hint_text("Pairing link").desired_width(ui.available_width()));
+                            .hint_text("Secret key").desired_width(ui.available_width()));
                     }
-                    let parsed = (!self.invite.is_empty()).then(|| Invitation::parse(&self.invite));
+                    let parsed = (!self.invite.is_empty()).then(|| Invitation::parse(&self.invite))
+                        .map(|result| result.and_then(|invite| {
+                            if invite.server.is_empty() {
+                                let port = if self.pair_port.trim().is_empty() { "8765" } else { self.pair_port.as_str() };
+                                invite.with_manual_address(&self.pair_ip, port)
+                            } else {
+                                Ok(invite)
+                            }
+                        }));
+                    // A full link or QR payload autofills the address fields once.
+                    if let Some(Ok(inv)) = &parsed {
+                        if !inv.server.is_empty() && self.pair_filled_server != inv.server {
+                            if let Ok(url) = origin(&inv.server) {
+                                if let Some(Host::Ipv4(ip)) = url.host() {
+                                    self.pair_ip = ip.to_string();
+                                    self.pair_port = url.port().map(|p| p.to_string())
+                                        .unwrap_or_else(|| "443".into());
+                                }
+                            }
+                            self.pair_filled_server = inv.server.clone();
+                        }
+                    }
                     let server = match parsed.as_ref() {
                         Some(Ok(invite)) => Some(invite.server.as_str()),
                         Some(Err(_)) => None,
@@ -3267,6 +3469,31 @@ mod tests {
         }
         let trusted = Invitation::parse(&format!("https://books.example.com/#shopledger-v1-{id}{secret}")).unwrap();
         assert!(trusted.pin.is_none());
+    }
+
+    #[test]
+    fn qr_payload_fills_the_address_and_bare_secret_key_takes_typed_address() {
+        let id = "ab".repeat(16);
+        let secret = "cd".repeat(32);
+        let pin = "12".repeat(32);
+        let qr = format!("shopledger-pair-v1|lan|192.168.1.20|8765|{id}|{secret}|{pin}");
+        let invite = Invitation::parse(&qr).unwrap();
+        assert_eq!(invite.server, "https://192.168.1.20:8765/");
+        assert_eq!(invite.pin.as_deref(), Some(pin.as_str()));
+        assert!(Invitation::parse(&qr.replace("|lan|", "|direct|")).is_err());
+        assert!(Invitation::parse(&qr.replace("8765", "0")).is_err());
+
+        for key in [format!("{id}-{secret}"), format!("{id}{secret}")] {
+            let bare = Invitation::parse(&key).unwrap();
+            assert!(bare.server.is_empty() && bare.pin.is_none());
+            let manual = bare.with_manual_address("192.168.1.20", "8765").unwrap();
+            assert_eq!(manual.server, "https://192.168.1.20:8765/");
+            assert_eq!(manual.id, id);
+        }
+        assert_eq!(manual_origin("8.8.4.4", "443").unwrap(), "https://8.8.4.4/");
+        assert!(manual_origin("999.1.1.1", "8765").is_err());
+        assert!(manual_origin("192.168.1.20", "0").is_err());
+        assert!(manual_origin("224.0.0.1", "8765").is_err());
     }
 
     #[test]

@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, DirBuilder, OpenOptions},
     io::{Read, Write},
+    net::Ipv4Addr,
     path::Path,
 };
 use subtle::ConstantTimeEq;
@@ -242,11 +243,30 @@ pub(crate) fn issue(
     Ok((id, payload, expires_at))
 }
 
-pub(crate) fn direct_pairing_link(invitation: &str, pin: &str, outside: bool) -> Result<String, String> {
+/// The copy-and-paste secret: invitation ID and secret only, with no server
+/// address baked in. The device supplies the address and port itself.
+pub(crate) fn pairing_secret(invitation: &str) -> Result<String, String> {
     let invite: Invitation<'_> = serde_json::from_str(invitation)
-        .map_err(|_| "Could not format pairing link")?;
+        .map_err(|_| "Could not format pairing secret")?;
+    Ok(format!("{}-{}", invite.id, invite.secret))
+}
+
+/// The QR payload: everything a device needs to autofill its address, port,
+/// secret and certificate pin in one scan.
+pub(crate) fn pairing_qr(
+    invitation: &str,
+    ip: Ipv4Addr,
+    port: u16,
+    pin: &str,
+    outside: bool,
+) -> Result<String, String> {
+    let invite: Invitation<'_> = serde_json::from_str(invitation)
+        .map_err(|_| "Could not format pairing QR code")?;
     let mode = if outside { "direct" } else { "lan" };
-    Ok(format!("{}#shopledger-{mode}-v1-{}{}-{pin}", invite.server, invite.id, invite.secret))
+    Ok(format!(
+        "shopledger-pair-v1|{mode}|{ip}|{port}|{}|{}|{pin}",
+        invite.id, invite.secret
+    ))
 }
 
 pub(crate) fn cancel(state: &Path, id: &str) -> Result<(), String> {
@@ -451,6 +471,14 @@ mod tests {
         assert_eq!(record.expires_at, expires);
         assert_eq!(record.device, "Home Laptop");
         assert_eq!(record.server, invite["server"].as_str().unwrap());
+        assert_eq!(pairing_secret(&payload).unwrap(), format!("{id}-{secret}"));
+        assert_eq!(
+            pairing_qr(&payload, Ipv4Addr::new(192, 168, 1, 20), 8765, "ab".repeat(32).as_str(), false).unwrap(),
+            format!("shopledger-pair-v1|lan|192.168.1.20|8765|{id}|{secret}|{}", "ab".repeat(32))
+        );
+        assert!(pairing_qr(&payload, Ipv4Addr::new(8, 8, 8, 8), 443, "pin", true)
+            .unwrap()
+            .starts_with("shopledger-pair-v1|direct|8.8.8.8|443|"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
