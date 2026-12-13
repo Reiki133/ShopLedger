@@ -13,7 +13,7 @@ use url::Url;
 const LIFETIME: TimeDelta = TimeDelta::hours(48);
 const USAGE: &str = "Usage:\n  shopledger remote-invite issue <state-dir> <https-server-url> <device-name>\n  shopledger remote-invite list <state-dir>\n  shopledger remote-invite cancel <state-dir> <invitation-id>\n  shopledger remote-invite enroll <state-dir>  (signed request on stdin; host only)\n  shopledger remote-invite revoke <state-dir> <device-id>";
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Invitation<'a> {
     version: u8,
     server: &'a str,
@@ -245,6 +245,15 @@ pub(crate) fn issue(
         return Err(format!("Cannot save invitation: {e}"));
     }
     Ok((id, payload, expires_at))
+}
+
+pub(crate) fn pairing_link(invitation: &str, pin: Option<&str>) -> Result<String, String> {
+    let invite: Invitation<'_> = serde_json::from_str(invitation)
+        .map_err(|_| "Could not format pairing link")?;
+    Ok(match pin {
+        Some(pin) => format!("{}#shopledger-lan-v1-{}{}-{pin}", invite.server, invite.id, invite.secret),
+        None => format!("{}#shopledger-v1-{}{}", invite.server, invite.id, invite.secret),
+    })
 }
 
 pub(crate) fn cancel(state: &Path, id: &str) -> Result<(), String> {

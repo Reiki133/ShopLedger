@@ -41,11 +41,21 @@ struct Invitation {
 
 impl Invitation {
     fn parse(input: &str) -> Result<Self, String> {
+        let input = input.trim();
         if input.len() > 4096 {
             return Err("Invitation is too large".into());
         }
-        let invite: Self =
-            serde_json::from_str(input).map_err(|_| "Paste the full device invitation")?;
+        if input.contains("#shopledger-lan-v1-") {
+            return Err("Use the Android app with a direct LAN pairing link. For desktop remote access, use HTTPS proxy mode.".into());
+        }
+        let invite: Self = if let Some((server, code)) = input.split_once("#shopledger-v1-") {
+            if code.len() != 96 || !code.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                return Err("Paste the full ShopLedger pairing link".into());
+            }
+            Self { version: 1, server: server.into(), id: code[..32].into(), secret: code[32..].into() }
+        } else {
+            serde_json::from_str(input).map_err(|_| "Paste the full device invitation")?
+        };
         if invite.version != 1 || registry::decode_hex::<32>(&invite.secret).is_none() {
             return Err("Invalid device invitation".into());
         }

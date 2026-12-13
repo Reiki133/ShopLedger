@@ -501,6 +501,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
 }
 
 pub(crate) fn load_tls(chain: &Path, key: &Path) -> Result<TlsAcceptor, String> {
+    load_tls_versions(chain, key, &[&rustls::version::TLS13])
+}
+
+fn load_tls_versions(chain: &Path, key: &Path, versions: &[&'static rustls::SupportedProtocolVersion]) -> Result<TlsAcceptor, String> {
     let chain = CertificateDer::pem_file_iter(chain)
         .and_then(|certs| certs.collect::<Result<Vec<_>, _>>())
         .map_err(|e| format!("Cannot read the TLS certificate chain: {e}"))?;
@@ -509,7 +513,7 @@ pub(crate) fn load_tls(chain: &Path, key: &Path) -> Result<TlsAcceptor, String> 
     #[allow(deprecated)] // Use the same ring provider as the desktop transport.
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
+        .with_protocol_versions(versions)
         .map_err(|e| format!("Cannot configure TLS: {e}"))?
         .with_no_client_auth()
         .with_single_cert(chain, key)
@@ -584,18 +588,30 @@ pub(crate) fn set_password(directory: &Path, username: &str, password: &str) -> 
 
 pub(crate) struct DesktopHost {
     pub(crate) addr: std::net::SocketAddr,
+    pub(crate) pin: Option<String>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     worker: Option<std::thread::JoinHandle<Result<(), String>>>,
 }
 
 impl DesktopHost {
     pub(crate) fn start(state: &Path, company: &Path, port: u16) -> Result<Self, String> {
+        Self::bind(state, company, Ipv4Addr::LOCALHOST, port, None)
+    }
+
+    pub(crate) fn start_lan(state: &Path, company: &Path, ip: Ipv4Addr, port: u16) -> Result<Self, String> {
+        if !ip.is_private() { return Err("Enter the shop computer's private IPv4 address (for example, 192.168.1.20).".into()); }
+        Host::open(state.into())?;
+        let (tls, pin) = lan_certificate(state, ip)?;
+        Self::bind(state, company, ip, port, Some((tls, pin)))
+    }
+
+    fn bind(state: &Path, company: &Path, ip: Ipv4Addr, port: u16, tls: Option<(TlsAcceptor, String)>) -> Result<Self, String> {
         let mut host = Host::open(state.into())?;
         let company = fs::canonicalize(company).map_err(|e| format!("Cannot locate company: {e}"))?;
         Store::read_backup(&company).map_err(|e| format!("Cannot read company: {e}"))?;
         // The desktop holds an editable copy of the books. Do not enable a second writer.
         host.company = Some(Arc::new(company));
-        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+        let addr = SocketAddrV4::new(ip, port);
         let listener = std::net::TcpListener::bind(addr)
             .map_err(|e| format!("Cannot listen on {addr}: {e}"))?;
         let addr = listener.local_addr().map_err(|e| e.to_string())?;
@@ -607,17 +623,22 @@ impl DesktopHost {
             tokio::net::TcpListener::from_std(listener).map_err(|e| e.to_string())?
         };
         let (stop, stopped) = tokio::sync::oneshot::channel();
+        let pin = tls.as_ref().map(|(_, pin)| pin.clone());
         let worker = std::thread::Builder::new().name("shopledger-host".into()).spawn(move || {
             let result = runtime.block_on(async {
                 tokio::select! {
                     _ = stopped => Ok(()),
-                    result = axum::serve(listener, router(host)) => result.map_err(|e| e.to_string()),
+                    result = async {
+                        let app = router(host);
+                        if let Some((tls, _)) = tls { serve_https(listener, app, tls).await }
+                        else { axum::serve(listener, app).await.map_err(|e| e.to_string()) }
+                    } => result,
                 }
             });
             runtime.shutdown_timeout(Duration::from_secs(1));
             result
         }).map_err(|e| e.to_string())?;
-        Ok(Self { addr, stop: Some(stop), worker: Some(worker) })
+        Ok(Self { addr, pin, stop: Some(stop), worker: Some(worker) })
     }
 
     pub(crate) fn finished(&self) -> bool {
@@ -631,6 +652,32 @@ impl DesktopHost {
         }
         Ok(())
     }
+}
+
+fn lan_certificate(state: &Path, ip: Ipv4Addr) -> Result<(TlsAcceptor, String), String> {
+    let _lock = registry::registry_lock(state)?;
+    let directory = state.join(format!("lan-{ip}"));
+    if !directory.exists() {
+        let temp = tempfile::tempdir_in(state).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700))
+                .map_err(|e| e.to_string())?;
+        }
+        // Publish the key and certificate together so a failed start cannot leave a half-pair.
+        let status = std::process::Command::new("openssl").current_dir(temp.path())
+            .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                "-days", "1825", "-subj", "/CN=ShopLedger LAN", "-addext", &format!("subjectAltName=IP:{ip}"),
+                "-addext", "basicConstraints=critical,CA:FALSE", "-keyout", "key.pem", "-out", "cert.pem"])
+            .output().map_err(|e| format!("Cannot start OpenSSL to create the LAN certificate: {e}"))?;
+        if !status.status.success() { return Err("OpenSSL could not create the LAN certificate.".into()); }
+        fs::rename(temp.path(), &directory).map_err(|e| e.to_string())?;
+    }
+    registry::private_directory(&directory, false)?;
+    let cert = directory.join("cert.pem");
+    let der = CertificateDer::from_pem_file(&cert).map_err(|e| format!("Cannot read LAN certificate: {e}"))?;
+    Ok((load_tls_versions(&cert, &directory.join("key.pem"), &[&rustls::version::TLS13, &rustls::version::TLS12])?, registry::hex(&Sha256::digest(&der))))
 }
 
 impl Drop for DesktopHost {
@@ -2242,6 +2289,30 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
     use serde_json::{json, Value};
     use tower::ServiceExt;
+
+    #[test]
+    fn desktop_lan_host_uses_stable_certificate_and_requires_tls_trust() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("private");
+        let company = directory.path().join("books.sqlite");
+        set_password(&state, "owner", "desktop-lan-test-password").unwrap();
+        Store::open(company.clone()).unwrap().save(&Data::demo()).unwrap();
+        assert!(DesktopHost::start_lan(&state, &company, Ipv4Addr::LOCALHOST, 0).is_err());
+
+        // Test the same TLS path on loopback without relying on an available LAN interface.
+        let ip = Ipv4Addr::LOCALHOST;
+        let (tls, pin) = lan_certificate(&state, ip).unwrap();
+        assert_eq!(lan_certificate(&state, ip).unwrap().1, pin);
+        let certificate = fs::read(state.join(format!("lan-{ip}/cert.pem"))).unwrap();
+        let host = DesktopHost::bind(&state, &company, ip, 0, Some((tls, pin.clone()))).unwrap();
+        assert_eq!(host.pin.as_deref(), Some(pin.as_str()));
+        let url = format!("https://{}/v1/company/overview", host.addr);
+        let client = || reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(3));
+        assert!(client().build().unwrap().get(&url).send().is_err());
+        let trusted = client().add_root_certificate(reqwest::Certificate::from_pem(&certificate).unwrap())
+            .max_tls_version(reqwest::tls::Version::TLS_1_2).build().unwrap();
+        assert_eq!(trusted.get(url).send().unwrap().status(), StatusCode::UNAUTHORIZED);
+    }
 
     #[test]
     fn desktop_host_binds_only_to_loopback_and_stops_on_drop() {

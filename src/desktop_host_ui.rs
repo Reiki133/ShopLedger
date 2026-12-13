@@ -8,6 +8,8 @@ pub(super) struct HostControls {
     running: Option<remote_host::DesktopHost>,
     password: Zeroizing<String>,
     port: String,
+    lan: bool,
+    lan_ip: String,
     server: String,
     device: String,
     invitation: Option<Zeroizing<String>>,
@@ -21,6 +23,8 @@ impl Default for HostControls {
             running: None,
             password: Default::default(),
             port: "8765".into(),
+            lan: true,
+            lan_ip: String::new(),
             server: String::new(),
             device: "Android phone".into(),
             invitation: None,
@@ -64,9 +68,9 @@ impl HostControls {
             };
             let running = self.running.is_some();
             ui.label(if running { "Running on this computer" } else { "Stopped" });
-            muted(ui, "For phones, point your HTTPS proxy or tunnel at the local address below. Do not expose the backend port directly.");
             if running {
-                ui.monospace(format!("http://{}", self.running.as_ref().unwrap().addr));
+                let host = self.running.as_ref().unwrap();
+                ui.monospace(format!("{}://{}", if host.pin.is_some() { "https" } else { "http" }, host.addr));
                 if ui.button("Stop hosting").clicked() {
                     self.status = match self.running.take().unwrap().stop() {
                         Ok(()) => "Host stopped. Existing sessions ended.".into(),
@@ -75,6 +79,21 @@ impl HostControls {
                     self.invitation = None;
                 }
             } else {
+                ui.checkbox(&mut self.lan, "Direct LAN connection (Android)");
+                if self.lan {
+                    muted(ui, "Connect the phone and computer to the same network. No proxy or domain is needed.");
+                    if self.lan_ip.is_empty() {
+                        self.lan_ip = std::net::UdpSocket::bind("0.0.0.0:0").ok()
+                            .and_then(|s| { s.connect("192.0.2.1:9").ok()?; s.local_addr().ok() })
+                            .and_then(|addr| match addr.ip() {
+                                std::net::IpAddr::V4(ip) if ip.is_private() => Some(ip.to_string()),
+                                _ => None,
+                            }).unwrap_or_default();
+                    }
+                    field(ui, "Computer's LAN IPv4 address", &mut self.lan_ip);
+                } else {
+                    muted(ui, "Proxy mode: forward trusted HTTPS to the loopback backend. Do not expose the backend port directly.");
+                }
                 field(ui, "Local port", &mut self.port);
                 ui.label("Remote password for owner (minimum 12 bytes)");
                 ui.add(TextEdit::singleline(&mut *self.password).password(true).desired_width(f32::INFINITY));
@@ -90,8 +109,13 @@ impl HostControls {
                         .ok_or_else(|| "Enter a port between 1 and 65535.".to_string())
                         .and_then(|port| {
                             remote_invites::private_directory(&base, false)?;
-                            remote_host::DesktopHost::start(&state, &store.path, port)
-                                .map(|host| (port, host))
+                            let host = if self.lan {
+                                let ip = self.lan_ip.trim().parse().map_err(|_| "Enter your computer's private IPv4 address.")?;
+                                remote_host::DesktopHost::start_lan(&state, &store.path, ip, port)
+                            } else {
+                                remote_host::DesktopHost::start(&state, &store.path, port)
+                            }?;
+                            Ok((port, host))
                         });
                     match result {
                         Ok((port, host)) => {
@@ -103,13 +127,20 @@ impl HostControls {
                     }
                 }
             }
-            if self.running.is_some() {
+            if let Some(host) = &self.running {
                 ui.separator();
-                field(ui, "Public HTTPS address (for example, https://books.example.com)", &mut self.server);
+                if host.pin.is_none() {
+                    field(ui, "Public HTTPS address (for example, https://books.example.com)", &mut self.server);
+                }
                 field(ui, "Device name", &mut self.device);
                 if ui.button("Create device invitation").clicked() {
                     self.invitation = None;
-                    match remote_invites::issue(&state, self.server.trim(), &self.device, chrono::Utc::now()) {
+                    let server = if host.pin.is_some() { format!("https://{}/", host.addr) } else { self.server.trim().to_owned() };
+                    match remote_invites::issue(&state, &server, &self.device, chrono::Utc::now())
+                        .and_then(|(id, invitation, expiry)| {
+                            let invitation = Zeroizing::new(invitation);
+                            remote_invites::pairing_link(&invitation, host.pin.as_deref()).map(|link| (id, link, expiry))
+                        }) {
                         Ok((_, invitation, expiry)) => {
                             self.invitation = Some(Zeroizing::new(invitation));
                             self.status = format!("One-time invitation expires {} UTC. Keep it private.", expiry.format("%Y-%m-%d %H:%M"));
@@ -118,10 +149,10 @@ impl HostControls {
                         Err(e) => self.status = e,
                     }
                 }
-                if self.invitation.is_some() && ui.button("Copy private invitation").clicked() {
+                if self.invitation.is_some() && ui.button("Copy pairing link").clicked() {
                     if let Some(invitation) = self.invitation.take() {
                         ui.ctx().copy_text(invitation.to_string());
-                        self.status = "Invitation copied. Paste it into the remote app and sign in as owner.".into();
+                        self.status = "Pairing link copied. Paste it into the remote app, not a browser, and enter the remote password.".into();
                     }
                 }
             }
@@ -139,7 +170,7 @@ impl HostControls {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(format!("{} ({})", row.label, row.status));
                             let result = match row.status {
-                                "active" if ui.small_button("Revoke").clicked() => Some(remote_invites::revoke(&state, &row.id)),
+                                "enrolled" if ui.small_button("Revoke").clicked() => Some(remote_invites::revoke(&state, &row.id)),
                                 "pending" if ui.small_button("Cancel invitation").clicked() => Some(remote_invites::cancel(&state, &row.id)),
                                 _ => None,
                             };

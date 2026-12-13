@@ -149,15 +149,22 @@ public final class MainActivity extends Activity {
     private void login() {
         screen("Connect to your shop", null);
         RemoteApi.Profile profile = api.savedProfile();
-        text(profile == null ? "Issue a device invitation on your ShopLedger host and paste it below."
-                : "Paired with " + profile.server() + "\nLeave the invitation blank to use this device again.");
-        EditText invite = field("Device invitation", "");
+        text(profile == null ? "On the computer, open Settings & data > Remote access and create a pairing link. For LAN pairing, use the same Wi-Fi or local network."
+                : "Paired with " + profile.server() + "\nOnly paste a link if you need to pair again.");
+        EditText invite = field("Pairing link", "");
         invite.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         invite.setMaxLines(4);
         invite.setSaveEnabled(false);
         invite.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        EditText username = field("Username", profile == null ? "" : profile.username());
+        button("Paste pairing link", () -> {
+            android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
+            ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
+            CharSequence text = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).getText();
+            if (text == null || text.length() == 0) throw new IllegalArgumentException("No pairing link on the clipboard.");
+            invite.setText(text.toString().trim());
+        });
+        EditText username = field("Username", profile == null ? "owner" : profile.username());
         EditText password = secret("Server password");
         button("Sign in", () -> {
             String invitation = value(invite), user = value(username).trim(), pass = value(password);
@@ -377,8 +384,9 @@ public final class MainActivity extends Activity {
                     String detail;
                     if (error instanceof RemoteApi.HttpError || error instanceof IllegalArgumentException) detail = error.getMessage();
                     else if (error instanceof java.net.SocketTimeoutException) detail = "The request timed out. Refresh before repeating any changes.";
-                    else if (error instanceof java.net.UnknownHostException || error instanceof javax.net.ssl.SSLException
-                            || error instanceof java.net.ConnectException) detail = "Could not connect securely. Check the server address and HTTPS certificate.";
+                    else if (error instanceof javax.net.ssl.SSLException) detail = "Could not verify the host certificate. For LAN, use a fresh pairing link from the running host.";
+                    else if (error instanceof java.net.UnknownHostException || error instanceof java.net.ConnectException
+                            || error instanceof java.net.NoRouteToHostException) detail = "Host unreachable. Check that hosting is running, both devices are on the same local network for LAN, and the firewall allows the host port.";
                     else if (error instanceof IOException && error.getMessage() != null) detail = error.getMessage();
                     else detail = "Could not complete the ShopLedger request.";
                     showError(detail);

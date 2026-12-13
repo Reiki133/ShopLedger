@@ -12,6 +12,22 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 
 public class RemoteApiTest {
+    @Test public void parsesLanAndProxyPairingLinks() {
+        String id = "0123456789abcdef0123456789abcdef";
+        String secret = id + id;
+        String pin = secret.replace('0', '1');
+        String lan = "https://192.168.1.20:8765/#shopledger-lan-v1-" + id + secret + "-" + pin;
+        RemoteApi.Pairing pairing = RemoteApi.parsePairing(" " + lan + "\n", "owner");
+        assertEquals("https://192.168.1.20:8765/", pairing.profile().server());
+        assertEquals(id, pairing.profile().id());
+        assertEquals(pin, pairing.profile().pin());
+        assertEquals(secret, pairing.secret());
+        assertEquals("", RemoteApi.parsePairing("https://books.example.com/#shopledger-v1-" + id + secret, "owner").profile().pin());
+        assertThrows(IllegalArgumentException.class, () -> RemoteApi.parsePairing(lan.replace("192.168.1.20", "8.8.8.8"), "owner"));
+        assertThrows(IllegalArgumentException.class, () -> RemoteApi.parsePairing(lan.replace("https://", "http://"), "owner"));
+        assertThrows(IllegalArgumentException.class, () -> RemoteApi.parsePairing(lan.substring(0, lan.length() - 1), "owner"));
+    }
+
     @Test public void enforcesCanonicalHttpsOrigin() {
         assertEquals("https://books.example.com:8443/", RemoteApi.checkOrigin("https://books.example.com:8443/"));
         for (String invalid : new String[]{"http://books.example.com/", "https://books.example.com", "https://books.example.com:443/",
