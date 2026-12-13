@@ -980,7 +980,7 @@ impl ShopApp {
     }
 
     pub(super) fn billed_hours_report(&mut self, ui: &mut Ui, only_employee: Option<&str>) {
-        if only_employee.is_none() { self.monthly_trend_range(ui); }
+        self.monthly_trend_range(ui);
         let mut staff = BTreeMap::<Option<&str>, BTreeMap<(&str, u64), Vec<&Line>>>::new();
         for invoice in self.d.invoices.iter().filter(|invoice| {
             invoice.status == "Posted" && invoice.date >= self.from && invoice.date <= self.to
@@ -1007,28 +1007,40 @@ impl ShopApp {
         let mut vehicle_to_open = None;
         let mut employee_to_open = None;
         let hours = |line: &Line| line.hours * line.qty;
+        let months = Period::new("", &self.from, &self.to).months();
+        let names = if let Some(name) = only_employee {
+            vec![name]
+        } else {
+            self.d.ops.employees.iter().map(String::as_str).collect()
+        };
+        let mut by_employee = names.into_iter()
+            .map(|name| (name, vec![0_i64; months.len()]))
+            .collect::<BTreeMap<_, _>>();
+        for (&employee, invoices) in &staff {
+            let Some(employee) = employee else { continue };
+            let values = by_employee.entry(employee).or_insert_with(|| vec![0; months.len()]);
+            for (&(date, _), lines) in invoices {
+                if let Some(index) = month_index(&months, date) {
+                    values[index] += lines.iter().map(|l| hours(l)).sum::<i64>();
+                }
+            }
+        }
         card().show(ui, |ui| {
-            if only_employee.is_some() {
+            if let Some(name) = only_employee {
                 let total = staff.values().flat_map(|invoices| invoices.values().flatten()).map(|line| hours(line)).sum::<i64>();
                 let count = staff.values().map(BTreeMap::len).sum::<usize>();
                 ui.horizontal_wrapped(|ui| {
                     customer_metric(ui, "BILLED HOURS", &format!("{:.2} h", total as f64 / 100.));
                     customer_metric(ui, "INVOICES", &count.to_string());
                 });
+                if !months.is_empty() {
+                    ui.heading("Monthly billed hours");
+                    muted(ui, "Billed labour hours, not time worked.");
+                    super::insights_ui::trend_lines(ui, &months, &[(name, &by_employee[name])], true);
+                }
                 ui.heading("Assigned invoice work");
             } else {
                 ui.heading("Billed hours by employee");
-                let months = Period::new("", &self.from, &self.to).months();
-                let mut by_employee = self.d.ops.employees.iter().map(|name| (name.as_str(), vec![0_i64; months.len()])).collect::<BTreeMap<_, _>>();
-                for (&employee, invoices) in &staff {
-                    let Some(employee) = employee else { continue };
-                    let values = by_employee.entry(employee).or_insert_with(|| vec![0; months.len()]);
-                    for (&(date, _), lines) in invoices {
-                        if let Some(index) = month_index(&months, date) {
-                            values[index] += lines.iter().map(|l| hours(l)).sum::<i64>();
-                        }
-                    }
-                }
                 if !months.is_empty() && !by_employee.is_empty() {
                     ui.heading("Monthly employee comparison");
                     muted(ui, "Billed labour hours, not time worked. Select employee names to isolate a trend.");

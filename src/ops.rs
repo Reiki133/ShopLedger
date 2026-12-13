@@ -311,9 +311,16 @@ pub struct SavedReport {
     pub to: String,
     pub group: String,
 }
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct InvoiceMessage {
+    pub label: String,
+    pub text: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Operations {
+    pub invoice_messages: Vec<InvoiceMessage>,
     pub document_style: crate::branding::DocumentStyle,
     pub estimate_meta: Vec<crate::estimates::EstimateMeta>,
     pub estimate_events: Vec<crate::estimates::EstimateEvent>,
@@ -376,6 +383,10 @@ pub struct Operations {
 impl Default for Operations {
     fn default() -> Self {
         Self {
+            invoice_messages: vec![InvoiceMessage {
+                label: "Retorque reminder".into(),
+                text: "Please return to the shop to have your wheel fasteners retorqued. Contact us to confirm when to return.".into(),
+            }],
             document_style: Default::default(),
             estimate_meta: vec![],
             estimate_events: vec![],

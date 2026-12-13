@@ -63,6 +63,7 @@ fn editing(view: &View) -> bool {
         "customer",
         "expense",
         "item",
+        "new_package",
         "journal",
         "vendor",
         "recurring",
@@ -927,6 +928,17 @@ impl ShopApp {
     pub(super) fn current_page_label(&self) -> &'static str {
         page_name(self.page)
     }
+    pub(super) fn preserve_document_editor(&mut self) {
+        if matches!(self.dialog.as_str(), "invoice" | "expense")
+            || self.work.return_to == "invoice" && self.dialog == "customer"
+        {
+            self.new_tab(false);
+        }
+    }
+    pub(super) fn navigate_sidebar(&mut self, page: usize) {
+        self.preserve_document_editor();
+        self.navigate_page(page);
+    }
     pub(super) fn navigate_page(&mut self, page: usize) {
         self.sync_navigation();
         if page == 4 {
@@ -942,6 +954,9 @@ impl ShopApp {
     }
     pub(super) fn open_global_search(&mut self) {
         // Search is a workspace; the top query never becomes a local page filter.
+        let query = self.global_query.clone();
+        self.preserve_document_editor();
+        self.global_query = query;
         self.pending_workspace_close = false;
         self.pending_workspace_close_dialog.clear();
         self.page = 10;
@@ -1320,6 +1335,35 @@ impl ShopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_keeps_incomplete_invoice_and_bill_in_their_original_tabs() {
+        let ctx = Context::default();
+        for mode in ["invoice", "expense"] {
+            let mut app = ShopApp::from_context(&ctx, None);
+            app.dialog = mode.into();
+            app.note = "Unfinished customer note".into();
+            app.lines[0].price = "12+".into();
+            app.work.purchase_lines[0].net = "40+".into();
+            app.pending_workspace_close = true;
+            app.pending_workspace_close_dialog = mode.into();
+            let before = (app.d.invoices.len(), app.d.expenses.len());
+
+            app.navigate_sidebar(13);
+            assert_eq!(app.page, 13);
+            assert!(app.dialog.is_empty());
+            assert_eq!(app.nav.tabs.len(), 2);
+            app.switch_tab(0);
+            assert_eq!(app.dialog, mode);
+            assert_eq!(app.note, "Unfinished customer note");
+            assert_eq!(app.lines[0].price, "12+");
+            assert_eq!(app.work.purchase_lines[0].net, "40+");
+            assert_eq!(before, (app.d.invoices.len(), app.d.expenses.len()));
+            app.close_tab(0, false);
+            assert_eq!(app.nav.close, Some(0));
+            assert_eq!(app.nav.tabs.len(), 2);
+        }
+    }
     fn frame(app: &mut ShopApp, ctx: &Context, events: Vec<Event>, mode: usize) -> FullOutput {
         ctx.run(
             RawInput {

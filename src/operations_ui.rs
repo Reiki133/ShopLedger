@@ -916,7 +916,7 @@ impl ShopApp {
                     }
                 }
             }
-            if i.status == "Posted" && primary(ui, "Correct invoice").clicked() {
+            if i.status == "Posted" && primary(ui, "Edit Invoice").clicked() {
                 self.load_edit_invoice(i);
                 self.work.action = "correct_invoice".into();
                 self.work.date = today();
@@ -5090,8 +5090,64 @@ impl ShopApp {
         });
     }
 
+    fn invoice_message_settings(&mut self, ui: &mut Ui) {
+        let key = Id::new(("invoice_messages", self.active_tab_id(), &self.work.companies.active));
+        let mut messages = ui.data(|d| d.get_temp::<Vec<InvoiceMessage>>(key))
+            .unwrap_or_else(|| self.d.ops.invoice_messages.clone());
+        let mut remove = None;
+        card().show(ui, |ui| {
+            ui.heading("Invoice messages");
+            muted(ui, "Add reusable messages to the customer note on an invoice. Nothing is inserted automatically.");
+            for (index, message) in messages.iter_mut().enumerate() {
+                ui.push_id(index, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(TextEdit::singleline(&mut message.label).hint_text("Button or menu label"));
+                        if ui.small_button("Remove").clicked() {
+                            remove = Some(index);
+                        }
+                    });
+                    ui.add(TextEdit::multiline(&mut message.text).hint_text("Customer-facing message").desired_rows(2));
+                });
+            }
+            if let Some(index) = remove {
+                messages.remove(index);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Add message").clicked() {
+                    messages.push(InvoiceMessage::default());
+                }
+                if primary(ui, "Save invoice messages").clicked() {
+                    let saved = messages.iter().map(|message| InvoiceMessage {
+                        label: message.label.trim().into(),
+                        text: message.text.trim().into(),
+                    }).collect::<Vec<_>>();
+                    self.commit(|d| {
+                        if saved.iter().any(|m| m.label.is_empty() || m.text.is_empty()) {
+                            return Err("Enter a label and text for each invoice message, or remove it.".into());
+                        }
+                        d.ops.invoice_messages = saved;
+                        d.log("Invoice messages updated");
+                        Ok(())
+                    });
+                    if self.error.is_empty() {
+                        messages = self.d.ops.invoice_messages.clone();
+                    }
+                }
+            });
+        });
+        ui.data_mut(|d| {
+            if messages == self.d.ops.invoice_messages {
+                d.remove::<Vec<InvoiceMessage>>(key);
+            } else {
+                d.insert_temp(key, messages);
+            }
+        });
+    }
+
     pub(super) fn operational_settings(&mut self, ui: &mut Ui) {
         self.estimate_preferences(ui);
+        ui.add_space(18.);
+        self.invoice_message_settings(ui);
         ui.add_space(18.);
         card().show(ui, |ui| {
             ui.label(

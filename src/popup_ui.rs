@@ -37,7 +37,7 @@ impl ShopApp {
         }
         let mode = self.dialog.clone();
         let title = match mode.as_str() {
-            "invoice" if self.work.action == "correct_invoice" => "Correct invoice",
+            "invoice" if self.work.action == "correct_invoice" => "Edit Invoice",
             "invoice" if self.estimate => "Estimate",
             "invoice" => "Invoice",
             "detail" => "Document",

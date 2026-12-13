@@ -214,6 +214,17 @@ fn labour_total_text(line: &EditLine) -> String {
     }
 }
 
+fn append_invoice_message(note: &mut String, message: &str) {
+    if message.is_empty() || format!("\n\n{}\n\n", note.trim()).contains(&format!("\n\n{message}\n\n")) {
+        return;
+    }
+    note.truncate(note.trim_end().len());
+    if !note.is_empty() {
+        note.push_str("\n\n");
+    }
+    note.push_str(message);
+}
+
 fn set_labour_total(line: &mut EditLine, total_cents: i64) {
     if total_cents < 0 {
         return;
@@ -818,19 +829,6 @@ impl ShopApp {
                     match self.page {
                         0 | 1 => self.new_invoice(),
                         2 => self.new_customer(),
-                        3 => {
-                            self.item = Item {
-                                cost: 0,
-                                name: String::new(),
-                                category: "Parts".into(),
-                                price: 0,
-                                hours: 0,
-                                taxable: true,
-                            };
-                            self.item_price.clear();
-                            self.item_cost.clear();
-                            self.dialog = "item".into()
-                        }
                         4 if self.work.purchase_tab == 1 => self.new_supplier(),
                         4 => self.new_expense(),
                         6 => self.export_reports(),
@@ -1414,7 +1412,7 @@ impl ShopApp {
             ui,
             "Items & service packages",
             "Common jobs, consistent prices, and a watch on rising costs.",
-            "+  New item",
+            "",
         );
         card().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1426,9 +1424,11 @@ impl ShopApp {
                 );
                 ui.label("Tax included · editable on each invoice");
             });
-            CollapsingHeader::new("+ New service package").show(ui, |ui| {
-                self.new_catalog_package_form(ui);
-            });
+            if primary(ui, "+ New Package").clicked() {
+                let key = self.catalog_package_key();
+                ui.data_mut(|data| data.remove::<CatalogPackageDraft>(key));
+                self.dialog = "new_package".into();
+            }
             ui.add_space(10.);
             let packages = self.d.ops.packages.iter().filter(|p| {
                 crate::records::matches(&self.search, &format!("{} {}", p.name, money(p.target)))
@@ -1483,6 +1483,19 @@ impl ShopApp {
                     }
                 });
             });
+            if primary(ui, "+ New Item").clicked() {
+                self.item = Item {
+                    cost: 0,
+                    name: String::new(),
+                    category: "Parts".into(),
+                    price: 0,
+                    hours: 0,
+                    taxable: true,
+                };
+                self.item_price.clear();
+                self.item_cost.clear();
+                self.dialog = "item".into();
+            }
             ui.add_space(12.);
             let items = self.d.catalog.iter().filter(|i| {
                 crate::records::matches(&self.search, &format!("{} {} {} {}", i.name, i.category, money(i.price), money(i.cost)))
@@ -1541,6 +1554,7 @@ impl ShopApp {
         let mut draft = ui.data_mut(|data| data.get_temp(key)).unwrap_or_default();
         if self.catalog_package_form(ui, &mut draft, None) {
             ui.data_mut(|data| data.remove::<CatalogPackageDraft>(key));
+            self.dialog.clear();
         } else {
             ui.data_mut(|data| data.insert_temp(key, draft));
         }
@@ -3017,7 +3031,29 @@ impl ShopApp {
         self.invoice_package_tools(ui);
         ui.add_space(5.);
         ui.columns(2, |c| {
-            c[0].label("Customer note");
+            c[0].horizontal_wrapped(|ui| {
+                ui.label("Customer note");
+                if !self.estimate {
+                    match self.d.ops.invoice_messages.as_slice() {
+                        [] => {}
+                        [message] => {
+                            if ui.small_button(format!("+ {}", message.label)).clicked() {
+                                append_invoice_message(&mut self.note, &message.text);
+                            }
+                        }
+                        messages => {
+                            ui.menu_button("+ Add message", |ui| {
+                                for message in messages {
+                                    if ui.button(&message.label).clicked() {
+                                        append_invoice_message(&mut self.note, &message.text);
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+            });
             c[0].add(
                 TextEdit::multiline(&mut self.note)
                     .desired_width(380.)
@@ -3059,7 +3095,7 @@ impl ShopApp {
             );
         }
         let label = if correction {
-            "Save corrected invoice"
+            "Save invoice changes"
         } else if self.work.save_draft {
             "Save draft"
         } else if self.estimate {
@@ -3998,7 +4034,7 @@ impl ShopApp {
         matches!(
             self.dialog.as_str(),
             "invoice" | "detail" | "customer" | "expense" | "history" | "vehicle_card" | "employee_card"
-                | "item" | "prices" | "journal" | "branding" | "empty" | "vendor"
+                | "item" | "new_package" | "prices" | "journal" | "branding" | "empty" | "vendor"
                 | "purchase_detail" | "companies" | "print" | "email" | "statement"
                 | "money" | "recurring" | "asset" | "transfer" | "bank_match"
                 | "interest_edit" | "tax_adjust" | "convert_estimate" | "renew_estimate"
@@ -4011,6 +4047,7 @@ impl ShopApp {
             self.pending_workspace_close_dialog.clear();
         }
         let title = match mode.as_str() {
+            "invoice" if self.work.action == "correct_invoice" => "Edit Invoice",
             "invoice" => if self.estimate {
                 if self.work.edit_invoice > 0 { "Edit estimate" } else { "New estimate" }
             } else if self.work.edit_invoice > 0 { "Edit invoice draft" } else { "New invoice" },
@@ -4023,6 +4060,7 @@ impl ShopApp {
             "vehicle_card" => "Vehicle card",
             "employee_card" => "Employee card",
             "item" => "Catalog item",
+            "new_package" => "New Package",
             "prices" => "Cost & price history",
             "journal" => "Advanced · Manual journal entry",
             "empty" => "Start an empty business",
@@ -4056,7 +4094,7 @@ impl ShopApp {
                         self.history_step(false);
                     } else if matches!(
                         mode.as_str(),
-                        "invoice" | "customer" | "vendor" | "expense" | "item"
+                        "invoice" | "customer" | "vendor" | "expense" | "item" | "new_package"
                             | "journal" | "branding" | "money" | "recurring" | "asset"
                             | "transfer" | "bank_match" | "interest_edit" | "tax_adjust"
                             | "email" | "companies" | "convert_estimate" | "renew_estimate"
@@ -4103,6 +4141,10 @@ impl ShopApp {
                                 self.work.company_name.clear();
                                 self.work.copy_contacts = false;
                                 self.dialog.clear();
+                            } else if mode == "new_package" {
+                                let key = self.catalog_package_key();
+                                ui.data_mut(|data| data.remove::<CatalogPackageDraft>(key));
+                                self.dialog.clear();
                             } else if self.work.return_to == "invoice" {
                                 self.dialog = "invoice".into();
                                 self.work.return_to.clear();
@@ -4135,6 +4177,7 @@ impl ShopApp {
                     "purchase_detail" => self.purchase_detail(ui),
                     "history" => self.history(ui),
                     "item" => self.item_editor(ui),
+                    "new_package" => self.new_catalog_package_form(ui),
                     "journal" => self.journal_editor(ui),
                     "companies" | "print" | "email" | "statement" | "money"
                     | "recurring" | "asset" | "transfer" | "bank_match"
@@ -4467,7 +4510,7 @@ impl eframe::App for ShopApp {
                 nav_group_label(ui, "WORK");
                 for (page, icon, name) in [(0, "▦", "Overview"), (9, "+", "Daily operations"), (13, "♧", "Employees")] {
                     if nav(ui, icon, name, self.page == page) {
-                        self.navigate_page(page);
+                        self.navigate_sidebar(page);
                     }
                 }
                 nav_group_label(ui, "SALES");
@@ -4477,12 +4520,12 @@ impl eframe::App for ShopApp {
                     (3, "◇", "Items & packages"),
                 ] {
                     if nav(ui, icon, name, self.page == page) {
-                        self.navigate_page(page);
+                        self.navigate_sidebar(page);
                     }
                 }
                 nav_group_label(ui, "PURCHASES");
                 if nav(ui, "↘", "Suppliers & bills", self.page == 4) {
-                    self.navigate_page(4);
+                    self.navigate_sidebar(4);
                 }
                 nav_group_label(ui, "ACCOUNTING");
                 for (page, icon, name) in [
@@ -4492,12 +4535,12 @@ impl eframe::App for ShopApp {
                     (12, "⊞", "Chart of accounts"),
                 ] {
                     if nav(ui, icon, name, self.page == page) {
-                        self.navigate_page(page);
+                        self.navigate_sidebar(page);
                     }
                 }
                 nav_group_label(ui, "MANAGE");
                 if nav(ui, "⚙", "Settings & data", self.page == 8) {
-                    self.navigate_page(8);
+                    self.navigate_sidebar(8);
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.add_space(18.);
@@ -4574,6 +4617,7 @@ impl eframe::App for ShopApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         avatar(ui, "Shop Owner", 30.);
                         if ui.button(format!("{}  ▾", self.d.settings.shop)).clicked() {
+                            self.preserve_document_editor();
                             self.dialog = "companies".into();
                         }
                         if wide {
@@ -4588,23 +4632,28 @@ impl eframe::App for ShopApp {
                         }
                         ui.menu_button(RichText::new("+  New").color(accent()).strong(), |ui| {
                             if ui.button("Invoice").clicked() {
+                                self.preserve_document_editor();
                                 self.new_invoice();
                                 ui.close_menu();
                             }
                             if ui.button("Estimate").clicked() {
+                                self.preserve_document_editor();
                                 self.new_invoice();
                                 self.estimate = true;
                                 ui.close_menu();
                             }
                             if ui.button("Purchase").clicked() {
+                                self.preserve_document_editor();
                                 self.new_expense();
                                 ui.close_menu();
                             }
                             if ui.button("Customer").clicked() {
+                                self.preserve_document_editor();
                                 self.new_customer();
                                 ui.close_menu();
                             }
                             if ui.button("Supplier").clicked() {
+                                self.preserve_document_editor();
                                 self.work.vendor = Vendor::default();
                                 self.workspace_tab = 0;
                                 self.dialog = "vendor".into();
@@ -5261,6 +5310,16 @@ fn wild_match(pattern: &str, s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invoice_message_appends_once_without_replacing_customer_note() {
+        let mut note = "Customer to collect keys".to_owned();
+        let message = "Please return for retorque.\n\nContact the shop for timing.";
+        append_invoice_message(&mut note, message);
+        append_invoice_message(&mut note, "Thank you!");
+        append_invoice_message(&mut note, message);
+        assert_eq!(note, format!("Customer to collect keys\n\n{message}\n\nThank you!"));
+    }
     #[test]
     fn journal_layout_keeps_expanded_amounts_aligned_on_resize() {
         let ctx = Context::default();
@@ -5592,7 +5651,7 @@ mod tests {
         app.page = 13;
         app.period = 3;
         app.from = "2026-01-01".into();
-        app.to = "2026-01-31".into();
+        app.to = "2026-02-28".into();
         app.d.ops.employees = vec!["Alex Test".into(), "Sam Test".into()];
         let mut invoice = app.d.invoices[0].clone();
         invoice.status = "Posted".into();
@@ -5610,7 +5669,7 @@ mod tests {
         app.d.invoices = vec![invoice, other];
 
         let frame = |app: &mut ShopApp, events| ctx.run(RawInput {
-            events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100., 850.))),
+            events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100., 1100.))),
             ..Default::default()
         }, |ctx| {
             CentralPanel::default().show(ctx, |ui| {
@@ -5626,7 +5685,8 @@ mod tests {
             matches!(&shape.shape, Shape::Text(t) if t.galley.job.text.contains(text))
         });
         assert!(has("2.50 h") && has("INV-ALEX"));
-        assert!(!has("INV-SAM"));
+        assert!(has("Monthly billed hours") && has("Jan 2026") && has("Feb 2026"));
+        assert!(!has("Sam Test") && !has("INV-SAM"));
         click_catalog_button(&mut |events| frame(&mut app, events), "Back to employees");
         assert!(app.dialog.is_empty());
         assert_eq!(app.page, 13);
