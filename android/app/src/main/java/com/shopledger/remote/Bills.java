@@ -216,12 +216,14 @@ final class Bills {
                 openBill(path);
             }));
         });
+        a.protectForm();
     }
 
     private final class BillForm {
         private final long expectedNext;
         private final List<String> accounts = new ArrayList<>();
         private final List<LineForm> lines = new ArrayList<>();
+        private List<Object> initialForm;
         private String supplier = "";
         private String billDate = date();
         private String dueDate = "";
@@ -301,9 +303,11 @@ final class Bills {
                             listNeedsRefresh = true;
                             if (a.body != screen) return;
                             a.message("Supplier bill posted.");
-                            backToList();
-                        }));
+                             backToList();
+                         }));
             });
+            if (initialForm == null) initialForm = a.formValues();
+            a.protectForm(initialForm);
         }
     }
 

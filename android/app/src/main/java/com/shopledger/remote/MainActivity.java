@@ -3,6 +3,7 @@ package com.shopledger.remote;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.ClipData;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -10,9 +11,11 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -49,6 +52,7 @@ public final class MainActivity extends Activity {
     private RemoteApi api;
     private RemoteApi.Session session;
     private Runnable back;
+    private List<Object> initialForm;
     private AlertDialog busy;
     private Consumer<Uri> filePicked;
     LinearLayout body;
@@ -72,11 +76,12 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed() {
         if (busy != null) return;
         if (back == null) super.onBackPressed();
-        else action(back);
+        else action(this::leaveScreen);
     }
 
     void screen(String title, Runnable navigateBack) {
         back = navigateBack;
+        initialForm = null;
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(PAPER);
@@ -88,7 +93,7 @@ public final class MainActivity extends Activity {
             TextView previous = label("< Back", 15, 0xffc5dda1);
             previous.setMinHeight(dp(48));
             previous.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            previous.setOnClickListener(v -> action(navigateBack));
+            previous.setOnClickListener(v -> action(this::leaveScreen));
             banner.addView(previous);
         } else {
             banner.addView(label("SHOPLEDGER  /  REMOTE", 13, 0xffc5dda1));
@@ -107,6 +112,38 @@ public final class MainActivity extends Activity {
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
         body.requestFocus();
+    }
+
+    void protectForm() { protectForm(formValues()); }
+
+    void protectForm(List<Object> baseline) { initialForm = baseline; }
+
+    List<Object> formValues() {
+        List<Object> values = new ArrayList<>();
+        collectFormValues(body, values);
+        return values;
+    }
+
+    private static void collectFormValues(View view, List<Object> values) {
+        if (view instanceof EditText field) values.add(value(field));
+        else if (view instanceof Spinner field) values.add(field.getSelectedItemPosition());
+        else if (view instanceof CompoundButton field) values.add(field.isChecked());
+        else if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) collectFormValues(group.getChildAt(i), values);
+        }
+    }
+
+    private void leaveScreen() {
+        Runnable destination = back;
+        if (destination == null) return;
+        if (initialForm == null || initialForm.equals(formValues())) {
+            destination.run();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Discard unsaved changes?")
+                .setMessage("Your changes on this screen have not been saved to the server.")
+                .setNegativeButton("Keep editing", null)
+                .setPositiveButton("Discard", (dialog, which) -> action(destination)).show();
     }
 
     private void login() {
@@ -242,7 +279,29 @@ public final class MainActivity extends Activity {
                 temporary.delete();
             }
             return name;
-        }, saved -> message("Saved " + saved + ".")));
+        }, saved -> {
+            if (payload != null) message("Saved " + saved + ".");
+            else showSavedFile(uri, saved, mime);
+        }));
+    }
+
+    private void showSavedFile(Uri uri, String name, String mime) {
+        new AlertDialog.Builder(this).setTitle("File saved").setMessage(name)
+                .setNegativeButton("Close", null)
+                .setNeutralButton("Share", (dialog, which) -> action(() -> openSavedFile(uri, mime, true)))
+                .setPositiveButton("Open", (dialog, which) -> action(() -> openSavedFile(uri, mime, false))).show();
+    }
+
+    private void openSavedFile(Uri uri, String mime, boolean share) {
+        Intent intent = share ? new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
+                : new Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime);
+        intent.setClipData(ClipData.newRawUri("ShopLedger file", uri));
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(share ? Intent.createChooser(intent, "Share ShopLedger file") : intent);
+        } catch (android.content.ActivityNotFoundException error) {
+            showError("No installed app can open this file type. The file is still saved.");
+        }
     }
 
     void uploadReceipt(String path, Runnable done) {

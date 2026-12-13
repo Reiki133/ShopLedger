@@ -235,6 +235,7 @@ final class Documents {
             host.confirm("Post a " + money(value) + " " + selectedMethod + " payment dated " + day + "?",
                     () -> write(COMPANY + "/payments", request, "Payment posted.", this::backToList));
         });
+        host.protectForm();
     }
 
     private void createCustomer(JSONObject options) {
@@ -253,6 +254,7 @@ final class Documents {
                     "plate", checked(plate, "Plate", 32, false));
             write(COMPANY + "/customers", request, "Customer and vehicle saved.", this::backToList);
         });
+        host.protectForm();
     }
 
     private void createDocument(JSONObject options, boolean draft, boolean estimate) {
@@ -293,6 +295,7 @@ final class Documents {
             if (draft || estimate) save.run();
             else host.confirm("Post this invoice dated " + day + " for " + labels.get(index + 1) + "?", save);
         });
+        host.protectForm();
     }
 
     private void draftLine(long id, JSONObject detail, int index, JSONObject line, Runnable back) {
@@ -314,6 +317,7 @@ final class Documents {
             write(documentPath(id) + "/draft-line", request,
                     "Draft line saved. No journal entry posted.", () -> open(id, null));
         });
+        host.protectForm();
     }
 
     private void correctPrice(long id, String fingerprint, List<JSONObject> lines, Runnable back) {
@@ -340,6 +344,7 @@ final class Documents {
                     () -> write(documentPath(id) + "/correct-price", request, "Invoice correction posted.",
                             () -> open(id, null)));
         });
+        host.protectForm();
     }
 
     private void write(String path, JSONObject payload, String notice, Runnable done) {
