@@ -51,7 +51,7 @@ fn purchase(d: &mut Data, net: i64, hst: i64, paid: bool) -> u64 {
         Expense {
             id: 0,
             vendor: "Scenario supplier".into(),
-            category: "Parts & supplies".into(),
+            category: "Parts".into(),
             date: "2027-01-01".into(),
             due: "2027-01-31".into(),
             net,
@@ -64,7 +64,7 @@ fn purchase(d: &mut Data, net: i64, hst: i64, paid: bool) -> u64 {
         vec![PurchaseLine {
             expense: 0,
             description: "Parts".into(),
-            category: "Parts & supplies".into(),
+            category: "Parts".into(),
             net,
             hst,
             claimable: 100,
@@ -314,7 +314,7 @@ fn purchase_lines_preserve_partial_itcs() {
             PurchaseLine {
                 expense: 0,
                 description: "Parts".into(),
-                category: "Parts & supplies".into(),
+                 category: "Parts".into(),
                 net: 10000,
                 hst: 1300,
                 claimable: 100,
@@ -782,17 +782,46 @@ fn monthly_backup_schedule_catches_missed_months() {
 }
 
 #[test]
+fn split_purchase_defaults_preserve_legacy_postings() {
+    let legacy = "Parts & supplies";
+    let expense_class = |data: &Data, name: &str, class: &str| {
+        data.ops.accounts.iter().any(|a| a.name == name && a.kind == "Expense"
+            && a.reporting_class() == class)
+    };
+    let mut d = books();
+    assert!(expense_class(&d, "Parts", "COGS"));
+    assert!(expense_class(&d, "Supplies", "SG&A"));
+    assert!(!d.ops.accounts.iter().any(|a| a.name == legacy));
+
+    d.rename_account("Parts", legacy).unwrap();
+    d.ops.accounts.retain(|a| a.name != "Supplies");
+    // Simulate books from before Parts was a standard account.
+    let mut saved = serde_json::to_value(&d).unwrap();
+    saved["ops"].as_object_mut().unwrap().remove("renamed_chart_defaults");
+    let mut d: Data = serde_json::from_value(saved).unwrap();
+    d.post("2027-01-01", "Legacy purchase", "Existing cost", vec![
+        (legacy.into(), 10_000), ("Bank account".into(), -10_000),
+    ]).unwrap();
+    d.normalize();
+    assert!(expense_class(&d, "Parts", "COGS"));
+    assert!(expense_class(&d, "Supplies", "SG&A"));
+    assert!(expense_class(&d, legacy, "COGS"));
+    assert_eq!(d.account(legacy, "0000", "9999"), 10_000);
+    assert_eq!(d.account("Parts", "0000", "9999"), 0);
+}
+
+#[test]
 fn renaming_an_account_preserves_posted_purchase_history() {
     let mut d = books();
     let id = purchase(&mut d, 10000, 1300, false);
-    let before = d.account("Parts & supplies", "0000", "9999");
+    let before = d.account("Parts", "0000", "9999");
 
-    d.rename_account("Parts & supplies", "Parts").unwrap();
+    d.rename_account("Parts", "Direct parts").unwrap();
 
-    assert_eq!(d.account("Parts", "0000", "9999"), before);
-    assert!(d.journal.iter().flat_map(|entry| &entry.splits).any(|(account, _)| account == "Parts"));
-    assert!(d.ops.purchase_lines.iter().any(|line| line.expense == id && line.category == "Parts"));
-    assert!(d.ops.accounts.iter().any(|account| account.name == "Parts" && account.reporting_class() == "COGS"));
+    assert_eq!(d.account("Direct parts", "0000", "9999"), before);
+    assert!(d.journal.iter().flat_map(|entry| &entry.splits).any(|(account, _)| account == "Direct parts"));
+    assert!(d.ops.purchase_lines.iter().any(|line| line.expense == id && line.category == "Direct parts"));
+    assert!(d.ops.accounts.iter().any(|account| account.name == "Direct parts" && account.reporting_class() == "COGS"));
     balanced(&d);
 }
 
@@ -827,7 +856,7 @@ fn full_mixed_purchase_return_reverses_each_cost_account() {
                 PurchaseLine {
                     expense: 0,
                     description: "Part".into(),
-                    category: "Parts & supplies".into(),
+                     category: "Parts".into(),
                     net: 10000,
                     hst: 1300,
                     claimable: 100,
@@ -839,7 +868,7 @@ fn full_mixed_purchase_return_reverses_each_cost_account() {
     d.return_purchase(id, 20000, 2600, "2027-01-02", "Entire purchase returned")
         .unwrap();
     assert_eq!(d.account("Meals", "0000", "9999"), 0);
-    assert_eq!(d.account("Parts & supplies", "0000", "9999"), 0);
+    assert_eq!(d.account("Parts", "0000", "9999"), 0);
     assert_eq!(d.account("HST recoverable", "0000", "9999"), 0);
     balanced(&d);
 }

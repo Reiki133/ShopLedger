@@ -27,7 +27,7 @@ impl Account {
             &self.reporting_class
         } else if self.kind == "Revenue" {
             "Revenue"
-        } else if self.kind == "Expense" && self.name == "Parts & supplies" {
+        } else if self.kind == "Expense" && matches!(self.name.as_str(), "Parts" | "Parts & supplies") {
             "COGS"
         } else if self.kind == "Expense" {
             "SG&A"
@@ -317,6 +317,9 @@ pub struct InvoiceMessage {
     pub text: String,
 }
 
+const RETORQUE_REMINDER: &str =
+    "Please return to the shop after driving 100 km to have your wheel lug nuts retorqued.";
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Operations {
@@ -385,7 +388,7 @@ impl Default for Operations {
         Self {
             invoice_messages: vec![InvoiceMessage {
                 label: "Retorque reminder".into(),
-                text: "Please return to the shop to have your wheel fasteners retorqued. Contact us to confirm when to return.".into(),
+                text: RETORQUE_REMINDER.into(),
             }],
             document_style: Default::default(),
             estimate_meta: vec![],
@@ -587,7 +590,7 @@ mod tests {
         Expense {
             id: 0,
             vendor: "Supplier".into(),
-            category: "Parts & supplies".into(),
+            category: "Parts".into(),
             date: "2027-01-01".into(),
             due: "2027-01-01".into(),
             net: 0,
@@ -605,7 +608,7 @@ mod tests {
         vec![PurchaseLine {
             expense: 0,
             description: "Part".into(),
-            category: "Parts & supplies".into(),
+            category: "Parts".into(),
             net: 1000,
             hst: 130,
             claimable: 100,
@@ -683,10 +686,10 @@ mod tests {
         };
         let (e, lines) = attached("Rent", 0);
         assert!(d.book_purchase(e, lines, "").is_err());
-        let (mut e, lines) = attached("Parts & supplies", 0);
+        let (mut e, lines) = attached("Parts", 0);
         e.customer = Some(u64::MAX);
         assert!(d.book_purchase(e, lines, "").is_err());
-        let (e, lines) = attached("Parts & supplies", 0);
+        let (e, lines) = attached("Parts", 0);
         d.book_purchase(e, lines, "").unwrap();
         let invoice = d.invoices.iter().find(|i| i.id == invoice_id).unwrap().clone();
         assert_eq!(d.invoice_profit(&invoice), (10000, 4520, 5480));
@@ -865,7 +868,8 @@ pub fn standard_accounts() -> Vec<Account> {
         (
             "Expense",
             vec![
-                "Parts & supplies",
+                "Parts",
+                "Supplies",
                 "Rent",
                 "Insurance",
                 "Utilities",
@@ -883,7 +887,7 @@ pub fn standard_accounts() -> Vec<Account> {
         for n in names {
             let reporting_class = if kind == "Revenue" {
                 "Revenue".into()
-            } else if kind == "Expense" && n == "Parts & supplies" {
+            } else if kind == "Expense" && n == "Parts" {
                 "COGS".into()
             } else if kind == "Expense" {
                 "SG&A".into()
@@ -1150,6 +1154,13 @@ impl Data {
         Ok(())
     }
     pub fn normalize(&mut self) {
+        for message in &mut self.ops.invoice_messages {
+            if message.label == "Retorque reminder"
+                && message.text == "Please return to the shop to have your wheel fasteners retorqued. Contact us to confirm when to return."
+            {
+                message.text = RETORQUE_REMINDER.into();
+            }
+        }
         for terms in default_payment_terms() {
             if !self
                 .ops

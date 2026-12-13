@@ -559,7 +559,7 @@ impl ShopApp {
             expense: Expense {
                 id: 0,
                 vendor: String::new(),
-                category: "Parts & supplies".into(),
+                category: "Parts".into(),
                 date: today(),
                 due: today(),
                 net: 0,
@@ -679,7 +679,7 @@ impl ShopApp {
         self.expense = Expense {
             id: 0,
             vendor: String::new(),
-            category: "Parts & supplies".into(),
+            category: "Parts".into(),
             date: today(),
             due: self.d.vendor_due_date("", &today()),
             net: 0,
@@ -4236,7 +4236,7 @@ impl ShopApp {
                                         self.brand_logo_path.clear();
                                         self.settings_invoice_start = self.d.ops.invoice_start;
                                         self.work.account = self.d.ops.bank.clone();
-                                        self.work.category = "Parts & supplies".into();
+                                        self.work.category = "Parts".into();
                                         self.work.share = None;
                                         self.work.policy_loaded = false;
                                         self.work.reconciliation_entries.clear();

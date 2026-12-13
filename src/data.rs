@@ -935,10 +935,10 @@ impl Data {
             }
         }
         for (v, n, offset, c) in [
-            ("Ontario Auto Parts", 145000, -4, "Parts & supplies"),
+            ("Ontario Auto Parts", 145000, -4, "Parts"),
             ("Shop property rent", 180000, -7, "Rent"),
             ("Northline Insurance", 32600, -15, "Insurance"),
-            ("Ontario Auto Parts", 82500, -35, "Parts & supplies"),
+            ("Ontario Auto Parts", 82500, -35, "Parts"),
             ("Utilities", 18500, -40, "Utilities"),
         ] {
             d.expense(Expense {

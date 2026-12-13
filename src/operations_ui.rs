@@ -25,7 +25,7 @@ impl Default for PurchaseEdit {
     fn default() -> Self {
         Self {
             description: String::new(),
-            category: "Parts & supplies".into(),
+            category: "Parts".into(),
             net: String::new(),
             hst: "0.00".into(),
             hst_manual: false,
@@ -493,7 +493,7 @@ impl Default for WorkState {
             bank_unmatched_only: true,
             bank_row: 0,
             ledger_entry: 0,
-            category: "Parts & supplies".into(),
+            category: "Parts".into(),
             reconciliation_opening: "0.00".into(),
             reconciliation_closing: String::new(),
             reconciliation_entries: BTreeSet::new(),
@@ -2299,7 +2299,7 @@ impl ShopApp {
     }
 
     fn start_supplier_bill(&mut self, vendor: &Vendor) {
-        let category = if vendor.category.trim().is_empty() { "Parts & supplies".into() } else { vendor.category.clone() };
+        let category = if vendor.category.trim().is_empty() { "Parts".into() } else { vendor.category.clone() };
         self.new_expense();
         self.expense.vendor = vendor.name.clone();
         self.expense.due = self.d.vendor_due_date(&vendor.name, &self.expense.date);
@@ -2309,7 +2309,7 @@ impl ShopApp {
     }
 
     pub(super) fn new_supplier(&mut self) {
-        self.work.vendor = Vendor { category: "Parts & supplies".into(), ..Default::default() };
+        self.work.vendor = Vendor { category: "Parts".into(), ..Default::default() };
         self.workspace_tab = 0;
         self.dialog = "vendor".into();
     }
@@ -2883,7 +2883,7 @@ impl ShopApp {
     fn start_recurring(&mut self, supplier: Option<&Vendor>) {
         self.work.recurring = Recurring {
                 vendor: supplier.map_or_else(String::new, |v| v.name.clone()),
-                category: supplier.map_or_else(|| "Parts & supplies".into(), |v| v.category.clone()),
+                category: supplier.map_or_else(|| "Parts".into(), |v| v.category.clone()),
                 next_date: today(),
                 months: 1,
                 claimable: 100,
@@ -6730,18 +6730,18 @@ mod chart_tests {
         let vendor = "Brake supplier";
         let id = data.book_purchase(
             Expense {
-                id: 0, vendor: vendor.into(), category: "Parts & supplies".into(),
+                id: 0, vendor: vendor.into(), category: "Parts".into(),
                 date: "2026-01-02".into(), due: "2026-01-02".into(), net: 0, hst: 0,
                 claimable: 100, paid: false, memo: String::new(), voided: false, customer: None, vehicle: None, invoice: None,
             },
             ["Pads", "Rotors"].into_iter().map(|description| PurchaseLine {
-                description: description.into(), category: "Parts & supplies".into(), net: 10_000,
+                description: description.into(), category: "Parts".into(), net: 10_000,
                 hst: 1_300, claimable: 50, ..Default::default()
             }).collect(),
             "Bank account",
         ).unwrap();
         data.pay_bill(id, 5000, "Bank account", "2026-01-03").unwrap();
-        assert_eq!(chart_ledger_rows(&data, "Parts & supplies", "0000", "2026-01-03"), vec![(0, 0), (0, 1)]);
+        assert_eq!(chart_ledger_rows(&data, "Parts", "0000", "2026-01-03"), vec![(0, 0), (0, 1)]);
         assert_eq!(chart_ledger_rows(&data, "Accounts payable", "0000", "2026-01-03"), vec![(1, 0), (0, 3)]);
         assert!(chart_purchase_split_matches(&data, 0, 1, id));
         assert!(!chart_purchase_split_matches(&data, 0, 2, id));
