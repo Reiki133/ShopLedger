@@ -1257,7 +1257,7 @@ impl ShopApp {
         if sources.is_empty() || documents.is_empty() {
             muted(ui, &format!("You need available funds and an unpaid {document_kind} before you can apply anything."));
         }
-        field(ui, "3. Amount to apply ($)", &mut self.work.amount);
+        money_field(ui, "3. Amount to apply ($)", &mut self.work.amount);
         field(ui, "Application date (YYYY-MM-DD)", &mut self.work.date);
         let amount = cents(&self.work.amount).ok().filter(|n| *n > 0 && *n <= maximum);
         if let Some((source, document)) = source.zip(document) {
@@ -1523,10 +1523,10 @@ impl ShopApp {
             }
         }
         if self.work.action == "Credit invoice" || self.work.action == "Supplier return" {
-            field(ui, "Credit / return before tax ($)", &mut self.work.net);
-            field(ui, "HST being credited ($)", &mut self.work.tax);
+            money_field(ui, "Credit / return before tax ($)", &mut self.work.net);
+            money_field(ui, "HST being credited ($)", &mut self.work.tax);
         } else {
-            field(ui, "Amount ($)", &mut self.work.amount);
+            money_field(ui, "Amount ($)", &mut self.work.amount);
         }
         if self.work.action == "Supplier return" {
             muted(ui,"Aggregate returns are prorated across the purchase's original expense accounts and ITC proportions. Use your accountant's adjustment journal for a different line-specific allocation.");
@@ -2017,10 +2017,10 @@ impl ShopApp {
                             expense_account_combo(ui, &self.d, &mut l.category, "purchase_cat");
                         }
                         ui.label("Net $");
-                        ui.add(TextEdit::singleline(&mut l.net).desired_width(90.));
+                        money_edit(ui, &mut l.net, 90.);
                         l.refresh_hst(rate);
                         ui.label("HST $");
-                        if ui.add(TextEdit::singleline(&mut l.hst).desired_width(90.)).changed() {
+                        if money_edit(ui, &mut l.hst, 90.).changed() {
                             l.hst_manual = true;
                         }
                         if l.hst_manual && ui.small_button("Use auto HST").clicked() {
@@ -3093,7 +3093,7 @@ impl ShopApp {
         field(ui, "Asset name", &mut self.work.asset.name);
         field(ui, "Acquisition date", &mut self.work.asset.date);
         money_drag(ui, "Cost before HST", &mut self.work.asset.cost);
-        field(ui, "Eligible HST input tax credit ($)", &mut self.work.tax);
+        money_field(ui, "Eligible HST input tax credit ($)", &mut self.work.tax);
         money_drag(ui, "Residual value", &mut self.work.asset.residual);
         ui.add(
             DragValue::new(&mut self.work.asset.months)
@@ -3417,7 +3417,7 @@ impl ShopApp {
             "transfer_to",
             true,
         );
-        field(ui, "Amount ($)", &mut self.work.amount);
+        money_field(ui, "Amount ($)", &mut self.work.amount);
         field(ui, "Date", &mut self.work.date);
         field(ui, "Memo", &mut self.work.memo);
         if self.protect(&self.work.date) {
@@ -3573,7 +3573,7 @@ impl ShopApp {
             if let Some(last) = last {
                 report_row(ui, "Statement opening balance", last.closing, false);
             } else {
-                field(ui, "Statement opening balance ($)", &mut self.work.reconciliation_opening);
+                money_field(ui, "Statement opening balance ($)", &mut self.work.reconciliation_opening);
             }
             field(
                 ui,
@@ -3767,7 +3767,7 @@ impl ShopApp {
     pub(super) fn interest_edit(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 550.);
         if self.work.action == "Edit proposed interest" {
-            field(ui, "Proposed charge ($)", &mut self.work.amount);
+            money_field(ui, "Proposed charge ($)", &mut self.work.amount);
         }
         field(ui, "Reason (required)", &mut self.work.memo);
         if primary(ui, "Save logged change").clicked() {
@@ -4247,7 +4247,7 @@ impl ShopApp {
                 "110 · Instalments / annual filer payments ($)",
                 &mut self.work.instalments,
             );
-            field(ui, "111 · Other eligible rebates ($)", &mut self.work.rebates);
+            money_field(ui, "111 · Other eligible rebates ($)", &mut self.work.rebates);
             let net = r.net
                 - cents(&self.work.instalments).unwrap_or(0)
                 - cents(&self.work.rebates).unwrap_or(0);
@@ -4400,7 +4400,7 @@ impl ShopApp {
                     "107 — Deduct from net tax",
                 );
             });
-        field(ui, "Amount ($)", &mut self.work.amount);
+        money_field(ui, "Amount ($)", &mut self.work.amount);
         field(ui, "Date", &mut self.work.date);
         field(ui, "Reason and supporting reference", &mut self.work.memo);
         if primary(ui, "Post HST adjustment").clicked() {
@@ -5233,7 +5233,7 @@ impl ShopApp {
             ui.separator();
             muted(ui, "Set non-customer/vendor opening balances here. Import customer and supplier opening balances in Imports & recovery.");
             account_combo(ui, &self.d, &mut self.work.category, "opening_account", false);
-            field(ui, "Signed opening balance ($): debit positive, credit negative", &mut self.work.amount);
+            money_field(ui, "Signed opening balance ($): debit positive, credit negative", &mut self.work.amount);
             field(ui, "Opening date", &mut self.work.date);
             field(ui, "Opening balance reference", &mut self.work.memo);
             if ui.button("Post opening balance against opening equity").clicked() {

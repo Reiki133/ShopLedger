@@ -207,6 +207,70 @@ impl Default for EditLine {
         }
     }
 }
+fn labour_total_text(line: &EditLine) -> String {
+    match cents(&line.hours) {
+        Ok(per_unit) => decimal(per_unit.saturating_mul(line.qty.max(0))),
+        Err(_) => line.hours.clone(),
+    }
+}
+
+fn set_labour_total(line: &mut EditLine, total_cents: i64) {
+    if total_cents < 0 {
+        return;
+    }
+    if line.qty <= 0 {
+        line.hours = decimal(total_cents);
+    } else {
+        let per_unit = (total_cents as f64 / line.qty as f64).round() as i64;
+        line.hours = decimal(per_unit);
+    }
+    line.billed_hours_override = true;
+}
+
+fn has_arithmetic(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.chars().any(|c| matches!(c, '+' | '*' | '/' | 'x' | 'X' | '×' | '(')) {
+        return true;
+    }
+    trimmed.chars().skip(1).any(|c| c == '-')
+}
+
+fn apply_expr(text: &mut String) {
+    if has_arithmetic(text) {
+        if let Some(value) = eval_amount(text) {
+            *text = decimal(value);
+        }
+    }
+}
+
+fn money_edit_full(ui: &mut Ui, text: &mut String, width: f32, hint: &str, id: Option<Id>) -> Response {
+    let mut edit = TextEdit::singleline(text).desired_width(width);
+    if !hint.is_empty() {
+        edit = edit.hint_text(hint);
+    }
+    if let Some(id) = id {
+        edit = edit.id(id);
+    }
+    let response = ui.add(edit);
+    if response.lost_focus() {
+        apply_expr(text);
+    }
+    response
+}
+
+fn money_edit(ui: &mut Ui, text: &mut String, width: f32) -> Response {
+    money_edit_full(ui, text, width, "", None)
+}
+
+fn money_edit_hint(ui: &mut Ui, text: &mut String, width: f32, hint: &str) -> Response {
+    money_edit_full(ui, text, width, hint, None)
+}
+
+fn money_field(ui: &mut Ui, label: &str, text: &mut String) {
+    ui.label(RichText::new(label).size(12.).color(muted_color()));
+    money_edit(ui, text, f32::INFINITY);
+}
+
 #[derive(Clone, Default)]
 struct CatalogPackageDraft {
     id: Option<u64>,
@@ -1558,7 +1622,7 @@ impl ShopApp {
                         });
                     ui.add(DragValue::new(&mut line.qty).range(1..=10000).prefix("Qty "));
                     ui.label("Unit price $");
-                    ui.add(TextEdit::singleline(&mut line.price).desired_width(75.));
+                    money_edit(ui, &mut line.price, 75.);
                     ui.checkbox(&mut line.taxable, "HST");
                     ui.label("Hours / unit");
                     ui.add(TextEdit::singleline(&mut line.hours).desired_width(60.));
@@ -2843,14 +2907,10 @@ impl ShopApp {
                             ui.label("Qty");
                             ui.add(DragValue::new(&mut line.qty).range(1..=10000));
                             if line.category == "Labour" && !line.billed_hours_override {
-                                line.hours = format!("{:.2}", line.qty as f64);
+                                line.hours = "1.00".into();
                             }
                             ui.label("$");
-                            ui.add(
-                                TextEdit::singleline(&mut line.price)
-                                    .hint_text("Price")
-                                    .desired_width(85.),
-                            );
+                            money_edit_hint(ui, &mut line.price, 85., "Price");
                             ui.checkbox(&mut line.taxable, "HST");
                             if ui.small_button("×").clicked() {
                                 remove = Some(k)
@@ -2879,10 +2939,27 @@ impl ShopApp {
                                     ui.horizontal(|ui| {
                                         muted(ui, "INTERNAL ONLY");
                                         ui.label("Billed hours");
-                                        ui.add(
-                                            TextEdit::singleline(&mut line.hours)
+                                        let hours_key = Id::new(("labour_hours_total", k));
+                                        let mut total_text = ui
+                                            .data(|d| d.get_temp::<String>(hours_key))
+                                            .unwrap_or_else(|| labour_total_text(line));
+                                        let hours_resp = ui.add(
+                                            TextEdit::singleline(&mut total_text)
                                                 .desired_width(65.),
                                         );
+                                        if hours_resp.lost_focus() {
+                                            ui.data_mut(|d| d.remove::<String>(hours_key));
+                                            if let Some(total) = eval_amount(&total_text) {
+                                                set_labour_total(line, total);
+                                            }
+                                        } else if hours_resp.has_focus() {
+                                            ui.data_mut(|d| d.insert_temp(hours_key, total_text.clone()));
+                                        }
+                                        if line.qty != 1 {
+                                            if let Ok(per_unit) = cents(&line.hours) {
+                                                muted(ui, &format!("{} h per unit", decimal(per_unit)));
+                                            }
+                                        }
                                         ui.label("Employee");
                                         let selected = if line.employee.is_empty() {
                                             "Unassigned".to_string()
@@ -2932,7 +3009,7 @@ impl ShopApp {
         ui.add_space(10.);
         ui.horizontal(|ui| {
             ui.label("Customer total, including HST  $");
-            ui.add(TextEdit::singleline(&mut self.total_target).desired_width(100.));
+            money_edit(ui, &mut self.total_target, 100.);
             if ui.button("Fill the blank price").clicked() {
                 self.fill_blank()
             }
@@ -2947,11 +3024,7 @@ impl ShopApp {
                     .desired_rows(3),
             );
             muted(&mut c[1], "Discount before tax ($) · blank means zero");
-            c[1].add(
-                TextEdit::singleline(&mut self.discount)
-                    .id(Id::new("invoice_discount"))
-                    .desired_width(f32::INFINITY),
-            );
+            money_edit_full(&mut c[1], &mut self.discount, f32::INFINITY, "", Some(Id::new("invoice_discount")));
             if let Ok(i) = self.draft() {
                 report_row(&mut c[1], "Subtotal", i.subtotal(), false);
                 report_row(&mut c[1], "HST", i.hst(), false);
@@ -3190,7 +3263,7 @@ impl ShopApp {
                 ui.label(RichText::new("Record a payment").size(17.).strong());
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Amount $");
-                    ui.add(TextEdit::singleline(&mut self.payment).desired_width(100.));
+                    money_edit(ui, &mut self.payment, 100.);
                     ComboBox::from_id_salt("payment_method")
                         .selected_text(&self.method)
                         .show_ui(ui, |ui| {
@@ -4182,8 +4255,8 @@ impl ShopApp {
                     ui.selectable_value(&mut self.item.category, c.into(), c);
                 }
             });
-        field(ui, "Selling price before tax ($)", &mut self.item_price);
-        field(
+        money_field(ui, "Selling price before tax ($)", &mut self.item_price);
+        money_field(
             ui,
             "Latest supplier cost before tax ($)",
             &mut self.item_cost,
@@ -5308,6 +5381,30 @@ mod tests {
                 },
             ]);
         }
+    }
+
+    #[test]
+    fn labour_total_multiplies_per_unit_hours_by_quantity() {
+        let mut line = EditLine {
+            qty: 2,
+            hours: "0.50".into(),
+            ..Default::default()
+        };
+        assert_eq!(labour_total_text(&line), "1.00");
+        set_labour_total(&mut line, 100);
+        assert_eq!(line.hours, "0.50");
+        assert!(line.billed_hours_override);
+        set_labour_total(&mut line, 150);
+        assert_eq!(line.hours, "0.75");
+        assert_eq!(labour_total_text(&line), "1.50");
+        let mut single = EditLine {
+            qty: 3,
+            hours: "0.33".into(),
+            ..Default::default()
+        };
+        set_labour_total(&mut single, 100);
+        assert_eq!(single.hours, "0.33");
+        assert_eq!(labour_total_text(&single), "0.99");
     }
 
     #[test]

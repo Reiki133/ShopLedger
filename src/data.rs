@@ -55,6 +55,126 @@ pub fn cents(s: &str) -> Result<i64, String> {
     }
     Ok(if neg { -n } else { n })
 }
+pub fn eval_amount(s: &str) -> Option<i64> {
+    let clean: String = s.chars().filter(|c| !matches!(c, '$' | ',')).collect();
+    let mut parser = AmountParser { chars: clean.chars().collect(), pos: 0 };
+    let value = parser.expr(0)?;
+    parser.skip_ws();
+    if parser.pos != parser.chars.len() || !value.is_finite() {
+        return None;
+    }
+    let cents = (value * 100.).round();
+    if !cents.is_finite() || cents.abs() > 100_000_000_000. {
+        return None;
+    }
+    Some(cents as i64)
+}
+struct AmountParser {
+    chars: Vec<char>,
+    pos: usize,
+}
+impl AmountParser {
+    fn skip_ws(&mut self) {
+        while self.chars.get(self.pos).is_some_and(|c| c.is_whitespace()) {
+            self.pos += 1;
+        }
+    }
+    fn peek(&mut self) -> Option<char> {
+        self.skip_ws();
+        self.chars.get(self.pos).copied()
+    }
+    fn expr(&mut self, depth: usize) -> Option<f64> {
+        let mut value = self.term(depth)?;
+        loop {
+            match self.peek() {
+                Some('+') => {
+                    self.pos += 1;
+                    value += self.term(depth)?;
+                }
+                Some('-') => {
+                    self.pos += 1;
+                    value -= self.term(depth)?;
+                }
+                _ => return Some(value),
+            }
+            if !value.is_finite() {
+                return None;
+            }
+        }
+    }
+    fn term(&mut self, depth: usize) -> Option<f64> {
+        let mut value = self.factor(depth)?;
+        loop {
+            match self.peek() {
+                Some('*' | 'x' | 'X' | '×') => {
+                    self.pos += 1;
+                    value *= self.factor(depth)?;
+                }
+                Some('/') => {
+                    self.pos += 1;
+                    let divisor = self.factor(depth)?;
+                    if divisor.abs() < 1e-12 {
+                        return None;
+                    }
+                    value /= divisor;
+                }
+                _ => return Some(value),
+            }
+            if !value.is_finite() {
+                return None;
+            }
+        }
+    }
+    fn factor(&mut self, depth: usize) -> Option<f64> {
+        if depth > 64 {
+            return None;
+        }
+        match self.peek()? {
+            '+' => {
+                self.pos += 1;
+                self.factor(depth + 1)
+            }
+            '-' => {
+                self.pos += 1;
+                Some(-self.factor(depth + 1)?)
+            }
+            '(' => {
+                self.pos += 1;
+                let value = self.expr(depth + 1)?;
+                if self.peek()? == ')' {
+                    self.pos += 1;
+                    Some(value)
+                } else {
+                    None
+                }
+            }
+            _ => self.number(),
+        }
+    }
+    fn number(&mut self) -> Option<f64> {
+        self.skip_ws();
+        let start = self.pos;
+        let mut seen_digit = false;
+        let mut seen_dot = false;
+        while let Some(c) = self.chars.get(self.pos).copied() {
+            if c.is_ascii_digit() {
+                seen_digit = true;
+                self.pos += 1;
+            } else if c == '.' && !seen_dot {
+                seen_dot = true;
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        if !seen_digit {
+            self.pos = start;
+            return None;
+        }
+        let text: String = self.chars[start..self.pos].iter().collect();
+        text.parse::<f64>().ok().filter(|v| v.is_finite())
+    }
+}
 pub fn date_valid(s: &str) -> bool {
     NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
 }
@@ -1559,6 +1679,24 @@ mod tests {
         assert!(cents("1.005").is_err());
         assert!(cents("NaN").is_err());
         assert!(cents("99999999999999999999999").is_err());
+    }
+    #[test]
+    fn eval_amount_handles_arithmetic_expressions() {
+        assert_eq!(eval_amount("1+1"), Some(200));
+        assert_eq!(eval_amount("2*3.50"), Some(700));
+        assert_eq!(eval_amount("(10-4)/2"), Some(300));
+        assert_eq!(eval_amount("10/0"), None);
+        assert_eq!(eval_amount("abc"), None);
+        assert_eq!(eval_amount("-5+5"), Some(0));
+        assert_eq!(eval_amount("1.5*2"), Some(300));
+        assert_eq!(eval_amount("$1,000 + 2.5 x 4"), Some(101000));
+        assert_eq!(eval_amount(".5*2"), Some(100));
+        assert_eq!(eval_amount("1."), Some(100));
+        assert_eq!(eval_amount(""), None);
+        assert_eq!(eval_amount("1+"), None);
+        assert_eq!(eval_amount("(1+2"), None);
+        assert_eq!(eval_amount("1.2.3"), None);
+        assert_eq!(eval_amount("99999999999*99999999999"), None);
     }
     #[test]
     fn sales_and_receipts_post_separately_and_balance() {

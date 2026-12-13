@@ -274,6 +274,13 @@ fn insight_rows(
     rows
 }
 
+fn single_expense_source(row: &InsightRow) -> Option<crate::records::Target> {
+    match row.sources.as_slice() {
+        [(target @ crate::records::Target::Expense(_), _, _)] => Some(target.clone()),
+        _ => None,
+    }
+}
+
 fn short_money(amount: i64) -> String {
     let dollars = amount as f64 / 100.;
     if dollars.abs() >= 1_000_000. {
@@ -662,7 +669,7 @@ impl ShopApp {
                 Insight::Profit => "Ledger basis, before HST. Click a month for the comparative Profit & Loss.",
                 Insight::Cash => "Net movement across cash/bank asset accounts; internal transfers cancel. Not a formal cash flow statement.",
                 Insight::Collect => "Follow up on the largest overdue customer balances first. Open a customer card or expand their list of invoices.",
-                Insight::Pay => "Prioritize overdue supplier bills. Expand a supplier to open a bill.",
+                Insight::Pay => "Prioritize overdue supplier bills. Select a supplier with one bill to open it directly; otherwise expand it and select the bill.",
                 Insight::Sales => "Posted invoice totals by invoice date, excluding opening receivables. Not ledger revenue; excludes separate credit notes and journal adjustments.",
                 Insight::Spend => "Recorded purchases at bill date, before supplier credits or payments. Not ledger expenses.",
                 Insight::InvoiceProfit => "Internal only — never shown on customer invoices or statements. Revenue is the invoice subtotal before HST; costs are expenses attached to the invoice (COGS accounts only), including any HST that cannot be claimed. Invoices with nothing attached show their full subtotal as profit.",
@@ -729,6 +736,8 @@ impl ShopApp {
                         } else if ui.link(format!("{}{}", if insight.time_series() { String::new() } else { format!("{}. ", i + 1) }, row.title)).clicked() {
                             if insight == Insight::Profit {
                                 pnl = row.period.clone();
+                            } else if let Some(target) = single_expense_source(row) {
+                                go = Some(target);
                             } else { expanded = (expanded != Some(i)).then_some(i); }
                         }
                         for value in row.values { ui.monospace(money(value)); } ui.end_row();
@@ -860,6 +869,63 @@ mod tests {
         );
         assert_eq!(rows[0].values, [1000, 250, 750]);
         assert_eq!(rows[0].sources.len(), 2);
+    }
+
+    #[test]
+    fn bills_to_pay_single_bill_supplier_opens_bill_directly() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        app.d.expenses = vec![Expense {
+            id: 7,
+            vendor: "Test Supplier".into(),
+            category: "Parts & supplies".into(),
+            date: "2026-01-10".into(),
+            due: "2026-02-10".into(),
+            net: 10000,
+            hst: 1300,
+            claimable: 100,
+            paid: false,
+            memo: String::new(),
+            voided: false,
+            customer: None,
+            vehicle: None,
+            invoice: None,
+        }];
+        app.d.ops.bill_payments.clear();
+        app.d.ops.vendor_credits.clear();
+        let render = |app: &mut ShopApp, events| {
+            ctx.run(
+                RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., 1100.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        app.render_insight(ui, Insight::Pay, "2026-01-01", "2026-01-31", false);
+                    });
+                },
+            )
+        };
+        let output = render(&mut app, vec![]);
+        let label = output.shapes.iter().find_map(|shape| match &shape.shape {
+            Shape::Text(text) if text.galley.job.text == "1. Test Supplier" => {
+                Some(text.galley.rect.translate(text.pos.to_vec2()).center())
+            }
+            _ => None,
+        });
+        let pos = label.expect("supplier row in Bills to pay");
+        render(&mut app, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            render(&mut app, vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        assert_eq!(app.dialog, "purchase_detail");
+        assert_eq!(app.work.target, 7);
     }
 
     #[test]
