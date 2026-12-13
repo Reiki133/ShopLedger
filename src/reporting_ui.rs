@@ -324,6 +324,16 @@ pub(crate) struct ProfitSummary {
     pub(crate) to: String,
     pub(crate) previous: Option<(String, String)>,
     pub(crate) rows: Vec<ProfitSummaryRow>,
+    #[serde(default)]
+    monthly: Vec<ProfitMonth>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ProfitMonth {
+    month: String,
+    revenue: i64,
+    expenses: i64,
+    net: i64,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -338,6 +348,13 @@ pub(crate) fn profit_summary(data: &Data, from: &str, to: &str) -> ProfitSummary
     let mut periods = vec![selected.clone()];
     periods.extend(selected.comparison(0));
     let matrix = Matrix::new(data, &periods, false);
+    let monthly = selected.dates().filter(|(from, to)| (*to - *from).num_days() <= 366)
+        .map(|_| selected.months()).filter(|months| !months.is_empty()).map_or_else(Vec::new, |months| {
+            let totals = Matrix::new(data, &months, false).totals;
+            months.into_iter().zip(totals).map(|(period, profit)| ProfitMonth {
+                month: period.from[..7].into(), revenue: profit.revenue(), expenses: profit.costs(), net: profit.net(),
+            }).collect()
+        });
     let rows = ROWS
         .iter()
         .map(|row| {
@@ -364,6 +381,7 @@ pub(crate) fn profit_summary(data: &Data, from: &str, to: &str) -> ProfitSummary
             .get(1)
             .map(|period| (period.from.clone(), period.to.clone())),
         rows,
+        monthly,
     }
 }
 

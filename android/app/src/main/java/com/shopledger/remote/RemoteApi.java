@@ -40,6 +40,12 @@ final class RemoteApi {
     static final int BACKUP_LIMIT = 64 * 1024 * 1024;
     private static final int JSON_LIMIT = 2 * 1024 * 1024;
     private static final String WRAP_KEY = "shopledger.device.wrap.v1";
+    private static final String PASSWORD_KEY = "shopledger.remote.password.v1";
+    private static final String PASSWORD_SLOT = "password.v1";
+    private static final int GCM_IV_BYTES = 12;
+    private static final int GCM_TAG_BYTES = 16;
+    private static final String LAN_INVITE = "shopledger-lan-v1-";
+    private static final String DIRECT_INVITE = "shopledger-direct-v1-";
     private final SharedPreferences prefs;
 
     RemoteApi(Context context) {
@@ -55,17 +61,39 @@ final class RemoteApi {
             }
             if (!pin.isEmpty()) {
                 requireHex(pin, 64);
-                String host = URI.create(server).getHost();
-                if (!host.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}")) {
-                    throw new IllegalArgumentException("LAN pairing requires a private IPv4 address.");
-                }
-                String[] octets = host.split("\\.");
-                int a = Integer.parseInt(octets[0]), b = Integer.parseInt(octets[1]);
-                if (!(a == 10 || a == 172 && b >= 16 && b <= 31 || a == 192 && b == 168)) {
-                    throw new IllegalArgumentException("LAN pairing requires a private IPv4 address.");
-                }
+                // Saved profiles carry only a pin, not the type of invitation used to pair.
+                int[] ip = literalIpv4(URI.create(server).getHost());
+                if (!lanIpv4(ip) && !publicIpv4(ip)) throw new IllegalArgumentException("Invalid pinned IPv4 address.");
             }
         }
+    }
+
+    private static int[] literalIpv4(String host) {
+        String octet = "(?:0|[1-9][0-9]{0,2})";
+        if (!host.matches("(?:" + octet + "\\.){3}" + octet)) {
+            throw new IllegalArgumentException("Pinned pairing requires a literal IPv4 address.");
+        }
+        String[] parts = host.split("\\.");
+        int[] ip = new int[4];
+        for (int i = 0; i < ip.length; i++) {
+            ip[i] = Integer.parseInt(parts[i]);
+            if (ip[i] > 255) throw new IllegalArgumentException("Pinned pairing requires a literal IPv4 address.");
+        }
+        return ip;
+    }
+
+    private static boolean lanIpv4(int[] ip) {
+        int a = ip[0], b = ip[1];
+        return a == 10 || a == 172 && b >= 16 && b <= 31 || a == 192 && b == 168
+                || a == 100 && b >= 64 && b <= 127;
+    }
+
+    private static boolean publicIpv4(int[] ip) {
+        int a = ip[0], b = ip[1], c = ip[2];
+        return !lanIpv4(ip) && a != 0 && a != 127 && a < 224 && !(a == 169 && b == 254)
+                && !(a == 192 && b == 0 && (c == 0 || c == 2))
+                && !(a == 198 && (b == 18 || b == 19 || b == 51 && c == 100))
+                && !(a == 203 && b == 0 && c == 113);
     }
 
     record Pairing(Profile profile, String secret) {}
@@ -77,9 +105,18 @@ final class RemoteApi {
         if (split >= 0 && !invite.startsWith("{")) {
             String fragment = invite.substring(split + 1);
             String server = invite.substring(0, split);
-            if (fragment.matches("shopledger-lan-v1-[a-f0-9]{96}-[a-f0-9]{64}")) {
-                String code = fragment.substring("shopledger-lan-v1-".length());
-                return new Pairing(new Profile(server, code.substring(0, 32), username, code.substring(97)), code.substring(32, 96));
+            String prefix = fragment.startsWith(DIRECT_INVITE) ? DIRECT_INVITE : LAN_INVITE;
+            if (fragment.matches(prefix + "[a-f0-9]{96}-[a-f0-9]{64}")) {
+                String code = fragment.substring(prefix.length());
+                Profile profile = new Profile(server, code.substring(0, 32), username, code.substring(97));
+                boolean lan = lanIpv4(literalIpv4(URI.create(profile.server()).getHost()));
+                if (prefix.equals(DIRECT_INVITE) && lan) {
+                    throw new IllegalArgumentException("Direct pairing requires a public IPv4 address.");
+                }
+                if (prefix.equals(LAN_INVITE) && !lan) {
+                    throw new IllegalArgumentException("LAN pairing requires a private LAN or VPN IPv4 address.");
+                }
+                return new Pairing(profile, code.substring(32, 96));
             }
             if (fragment.matches("shopledger-v1-[a-f0-9]{96}")) {
                 String code = fragment.substring("shopledger-v1-".length());
@@ -99,6 +136,11 @@ final class RemoteApi {
     }
 
     record Session(Profile profile, String token) {}
+    record Connection(Session session, boolean passwordSaveFailed) {}
+
+    static final class SavedPasswordError extends IOException {
+        SavedPasswordError(String message) { super(message); }
+    }
 
     static final class HttpError extends IOException {
         final int code;
@@ -149,17 +191,37 @@ final class RemoteApi {
         }
     }
 
-    Session connect(String invitation, String username, String password) throws Exception {
+    boolean hasSavedPassword() { return prefs.contains(PASSWORD_SLOT); }
+
+    boolean forgetPassword() { return prefs.edit().remove(PASSWORD_SLOT).commit(); }
+
+    private SavedPasswordError discardPassword(String message) {
+        if (!forgetPassword()) message += " Android could not confirm removal of the saved password.";
+        return new SavedPasswordError(message);
+    }
+
+    static boolean canUseSavedPassword(Profile saved, String invitation, String username, boolean remember) {
+        return remember && saved != null && invitation.trim().isEmpty() && saved.username().equals(username);
+    }
+
+    Connection connect(String invitation, String username, String password, boolean remember) throws Exception {
+        Profile saved = savedProfile();
         Profile profile;
         String secret = null;
         if (invitation.trim().isEmpty()) {
-            profile = savedProfile();
-            if (profile == null) throw new IllegalArgumentException("Paste a device invitation from your host.");
-            profile = new Profile(profile.server(), profile.id(), username, profile.pin());
+            if (saved == null) throw new IllegalArgumentException("Paste a device invitation from your host.");
+            profile = new Profile(saved.server(), saved.id(), username, saved.pin());
         } else {
             Pairing parsed = parsePairing(invitation, username);
             profile = parsed.profile();
             secret = parsed.secret();
+        }
+        boolean usingSaved = password.isEmpty();
+        if (usingSaved) {
+            if (!canUseSavedPassword(saved, invitation, username, remember) || !hasSavedPassword()) {
+                throw new IllegalArgumentException("Enter the server password to connect.");
+            }
+            password = readPassword(profile);
         }
         byte[] seed;
         try { seed = deviceSeed(profile, secret != null); }
@@ -189,30 +251,98 @@ final class RemoteApi {
             challenge = json(profile, null, "POST", "/v1/auth/challenge", MainActivity.obj("device", profile.id())).optString("challenge");
         } catch (HttpError error) {
             if (error.code != 401) throw error;
-            throw new IOException(secret == null ? "This device is no longer recognized. Create a new pairing link on the computer."
-                    : "The host did not accept pairing. Check the remote password and use a fresh link from the running host.");
+            if (secret != null) {
+                throw new IOException("The host did not accept pairing. Check the remote password and use a fresh link from the running host.");
+            }
+            String detail = "This device is no longer recognized. Create a new pairing link on the computer.";
+            // The challenge is device-specific and does not use the username or password.
+            if (hasSavedPassword()) throw discardPassword(detail);
+            throw new IOException(detail);
         }
         if (challenge.isEmpty()) throw new IOException("The address did not return a ShopLedger sign-in challenge.");
         requireHex(challenge, 64);
-        String token = json(profile, null, "POST", "/v1/auth/login", MainActivity.obj(
-                "device", profile.id(), "username", profile.username(), "password", password,
-                "challenge", challenge, "signature", sign(key, loginProof(profile, challenge)))).optString("token");
+        String token;
+        try {
+            token = json(profile, null, "POST", "/v1/auth/login", MainActivity.obj(
+                    "device", profile.id(), "username", profile.username(), "password", password,
+                    "challenge", challenge, "signature", sign(key, loginProof(profile, challenge)))).optString("token");
+        } catch (HttpError error) {
+            if (usingSaved && error.code == 401) {
+                throw discardPassword("The host rejected the saved sign-in. Enter the current server password to try again.");
+            }
+            throw error;
+        }
         if (token.isEmpty()) throw new IOException("The address did not return a ShopLedger sign-in token.");
         requireHex(token, 64);
-        if (!prefs.edit().putString("profile", MainActivity.obj("server", profile.server(),
-                "id", profile.id(), "username", profile.username(), "pin", profile.pin()).toString()).commit()) {
+        SharedPreferences.Editor settings = prefs.edit().putString("profile", MainActivity.obj("server", profile.server(),
+                "id", profile.id(), "username", profile.username(), "pin", profile.pin()).toString());
+        boolean passwordSaveFailed = false;
+        if (!usingSaved) {
+            settings.remove(PASSWORD_SLOT);
+            if (remember) {
+                try {
+                    settings.putString(PASSWORD_SLOT, Base64.encodeToString(
+                            encryptPassword(wrapKey(androidKeys(), PASSWORD_KEY, true), profile, password), Base64.NO_WRAP));
+                } catch (GeneralSecurityException | IOException | java.security.ProviderException error) {
+                    passwordSaveFailed = true;
+                }
+            }
+        }
+        if (!settings.commit()) {
             throw new IOException("Could not save the enrolled device profile.");
         }
-        return new Session(profile, token);
+        return new Connection(new Session(profile, token), passwordSaveFailed);
+    }
+
+    private String readPassword(Profile profile) throws SavedPasswordError {
+        try {
+            SecretKey key = wrapKey(androidKeys(), PASSWORD_KEY, false);
+            if (key == null) throw new GeneralSecurityException();
+            return decryptPassword(key, profile, Base64.decode(prefs.getString(PASSWORD_SLOT, ""), Base64.NO_WRAP));
+        } catch (GeneralSecurityException | IOException | RuntimeException error) {
+            throw discardPassword("Android could not unlock the saved password. Enter the server password to connect.");
+        }
+    }
+
+    private static byte[] passwordAad(Profile profile) {
+        return utf8(PASSWORD_SLOT + "\n" + profile.server() + "\n" + profile.id() + "\n" + profile.pin() + "\n" + profile.username());
+    }
+
+    static byte[] encryptPassword(SecretKey key, Profile profile, String password) throws GeneralSecurityException {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, key);
+        cipher.updateAAD(passwordAad(profile));
+        byte[] iv = cipher.getIV();
+        if (iv.length != GCM_IV_BYTES) throw new GeneralSecurityException("Unsupported Android Keystore IV.");
+        byte[] clear = utf8(password);
+        try {
+            byte[] encrypted = cipher.doFinal(clear);
+            byte[] packed = Arrays.copyOf(iv, iv.length + encrypted.length);
+            System.arraycopy(encrypted, 0, packed, iv.length, encrypted.length);
+            return packed;
+        } finally {
+            Arrays.fill(clear, (byte) 0);
+        }
+    }
+
+    static String decryptPassword(SecretKey key, Profile profile, byte[] packed) throws GeneralSecurityException {
+        if (packed.length <= GCM_IV_BYTES + GCM_TAG_BYTES) throw new GeneralSecurityException("Invalid saved password.");
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, packed, 0, GCM_IV_BYTES));
+        cipher.updateAAD(passwordAad(profile));
+        byte[] clear = cipher.doFinal(packed, GCM_IV_BYTES, packed.length - GCM_IV_BYTES);
+        try {
+            return new String(clear, StandardCharsets.UTF_8);
+        } finally {
+            Arrays.fill(clear, (byte) 0);
+        }
     }
 
     private byte[] deviceSeed(Profile profile, boolean allowNew) throws Exception {
         String slot = "device." + hex(MessageDigest.getInstance("SHA-256")
                 .digest(utf8(profile.server() + "\n" + profile.id())));
         String stored = prefs.getString(slot, null);
-        KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
-        keys.load(null);
-        SecretKey wrap = (SecretKey) keys.getKey(WRAP_KEY, null);
+        SecretKey wrap = wrapKey(androidKeys(), WRAP_KEY, stored == null && allowNew);
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         if (stored != null) {
             if (wrap == null) throw new IOException("Device credential unavailable. Ask the host to revoke and re-enroll this phone.");
@@ -223,13 +353,6 @@ final class RemoteApi {
             return cipher.doFinal(packed, 12, packed.length - 12);
         }
         if (!allowNew) throw new IOException("Device credential missing. Ask the host to re-enroll this phone.");
-        if (wrap == null) {
-            KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-            generator.init(new KeyGenParameterSpec.Builder(WRAP_KEY, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256).build());
-            wrap = generator.generateKey();
-        }
         byte[] seed = new byte[32];
         new SecureRandom().nextBytes(seed);
         try {
@@ -248,6 +371,22 @@ final class RemoteApi {
             Arrays.fill(seed, (byte) 0);
             throw failure;
         }
+    }
+
+    private static KeyStore androidKeys() throws GeneralSecurityException, IOException {
+        KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
+        keys.load(null);
+        return keys;
+    }
+
+    private static SecretKey wrapKey(KeyStore keys, String alias, boolean create) throws GeneralSecurityException {
+        SecretKey wrap = (SecretKey) keys.getKey(alias, null);
+        if (wrap != null || !create) return wrap;
+        KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        generator.init(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256).build());
+        return generator.generateKey();
     }
 
     static String sign(Ed25519PrivateKeyParameters key, String text) {
@@ -306,8 +445,9 @@ final class RemoteApi {
         try {
             if (!profile.pin().isEmpty()) {
                 SSLContext tls = SSLContext.getInstance("TLS");
-                tls.init(null, new TrustManager[]{new LanTrust(profile.pin())}, null);
+                tls.init(null, new TrustManager[]{new PinnedTrust(profile.pin())}, null);
                 http.setSSLSocketFactory(tls.getSocketFactory());
+                // Leave hostname verification enabled: the certificate must also match this IP.
             }
             http.setInstanceFollowRedirects(false);
             http.setUseCaches(false);
@@ -331,16 +471,16 @@ final class RemoteApi {
         }
     }
 
-    static final class LanTrust implements X509TrustManager {
+    static final class PinnedTrust implements X509TrustManager {
         private final String pin;
-        LanTrust(String pin) { this.pin = pin; }
+        PinnedTrust(String pin) { this.pin = pin; }
 
         @Override public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
-            if (chain == null || chain.length == 0) throw new CertificateException("Missing ShopLedger LAN certificate.");
+            if (chain == null || chain.length == 0) throw new CertificateException("Missing ShopLedger host certificate.");
             chain[0].checkValidity();
             try {
                 String actual = hex(MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded()));
-                if (!MessageDigest.isEqual(utf8(pin), utf8(actual))) throw new CertificateException("ShopLedger LAN certificate does not match the pairing link.");
+                if (!MessageDigest.isEqual(utf8(pin), utf8(actual))) throw new CertificateException("ShopLedger host certificate does not match the pairing link.");
             } catch (java.security.NoSuchAlgorithmException error) {
                 throw new CertificateException(error);
             }

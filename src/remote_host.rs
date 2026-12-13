@@ -1,5 +1,5 @@
 use crate::{
-    data::{date_valid, Customer, Data, Expense, Invoice, Line, Store, Vehicle},
+    data::{date_valid, Customer, Data, Expense, Invoice, Line, ServicePackageRef, Store, Vehicle},
     ops::PurchaseLine,
     remote_backup, remote_invites as registry,
 };
@@ -34,7 +34,7 @@ use tokio_rustls::{rustls, TlsAcceptor};
 const CHALLENGE_TTL: Duration = Duration::from_secs(60);
 const SESSION_IDLE: Duration = Duration::from_secs(30 * 60);
 const SESSION_MAX: Duration = Duration::from_secs(8 * 60 * 60);
-const USAGE: &str = "Usage:\n  shopledger remote-host set-password <state-dir> <username>  (password on stdin)\n  shopledger remote-host serve-local <state-dir> <port> [company.sqlite] [options]\n  shopledger remote-host serve-https <state-dir> <port> <cert-chain.pem> <private-key.pem> [company.sqlite] [options]\n  shopledger remote-host recover-point <state-dir> <restore-point-filename> <new-directory>\nReplace serve-local or serve-https with check-local or check-https to validate without listening.\nOptions: --allow-payments --allow-backups --allow-bills --allow-invoices --allow-corrections\nBoth listeners bind to 127.0.0.1. Use an HTTPS reverse proxy or tunnel for access from another computer.";
+const USAGE: &str = "Usage:\n  shopledger remote-host set-password <state-dir> <username>  (password on stdin)\n  shopledger remote-host serve-lan <state-dir> <private-or-vpn-ip> <port> <company.sqlite> [--allow-entry]\n  shopledger remote-host serve-local <state-dir> <port> [company.sqlite] [options]\n  shopledger remote-host serve-https <state-dir> <port> <cert-chain.pem> <private-key.pem> [company.sqlite] [options]\n  shopledger remote-host recover-point <state-dir> <restore-point-filename> <new-directory>\nReplace serve-local or serve-https with check-local or check-https to validate without listening.\nOptions for loopback hosts: --allow-payments --allow-backups --allow-bills --allow-invoices --allow-corrections";
 
 #[derive(Serialize, Deserialize)]
 struct Credentials {
@@ -57,6 +57,8 @@ struct Host {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct CompanyOverview {
+    #[serde(default)]
+    pub(crate) entry_options: bool,
     #[serde(default)]
     pub(crate) mobile_workspaces: bool,
     #[serde(default)]
@@ -126,6 +128,8 @@ pub(crate) struct BillLine {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct InvoiceOptions {
+    #[serde(default)]
+    pub(crate) customer_lookup: bool,
     pub(crate) next: u64,
     pub(crate) vehicles: Vec<VehicleOption>,
 }
@@ -149,7 +153,7 @@ pub(crate) struct VehicleOption {
     pub(crate) fingerprint: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InvoiceInput {
     #[serde(default)]
@@ -163,18 +167,42 @@ pub(crate) struct InvoiceInput {
     pub(crate) date: String,
     pub(crate) due: String,
     pub(crate) lines: Vec<InvoiceInputLine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) discount: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mileage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) valid_until: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) total_target: Option<i64>,
 }
 
 pub(crate) const INVOICE_CATEGORIES: [&str; 3] = ["Labour", "Parts", "Fees"];
+pub(crate) const INVOICE_LINE_LIMIT: usize = 50;
+const INVOICE_UNIT_PRICE_LIMIT: i64 = 100_000_000;
+const INVOICE_GROSS_LIMIT: i64 = 100_000_000_000;
+const INVOICE_BODY_LIMIT: usize = 128 * 1024;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InvoiceInputLine {
     pub(crate) description: String,
     pub(crate) category: String,
     pub(crate) quantity: i64,
-    pub(crate) unit_price: i64,
+    pub(crate) unit_price: Option<i64>,
     pub(crate) taxable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) employee: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) hours: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) vehicle: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) vehicle_fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) package: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -250,6 +278,8 @@ pub(crate) struct BillSearchResults {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct DocumentDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) customer_id: Option<u64>,
     pub(crate) draft_token: Option<String>,
     pub(crate) correction_token: Option<String>,
     pub(crate) valid_until: Option<String>,
@@ -277,7 +307,7 @@ pub(crate) struct ConvertEstimate {
     pub(crate) date: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EditDraftLine {
     pub(crate) fingerprint: String,
@@ -289,6 +319,18 @@ pub(crate) struct EditDraftLine {
     pub(crate) taxable: bool,
     // A category is supplied only when appending a new line.
     pub(crate) append_category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) employee: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) hours: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) vehicle: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) vehicle_fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) package: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) clear_vehicle: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -308,6 +350,19 @@ pub(crate) struct DocumentLine {
     pub(crate) price: i64,
     pub(crate) amount: i64,
     pub(crate) taxable: bool,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub(crate) draft: Option<DraftLineDetail>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct DraftLineDetail {
+    category: String,
+    employee: String,
+    hours: i64,
+    vehicle: Option<usize>,
+    vehicle_fingerprint: Option<String>,
+    package: Option<u64>,
+    package_name: Option<String>,
 }
 
 pub(crate) const PAYMENT_METHODS: [&str; 5] =
@@ -373,6 +428,31 @@ struct Token {
 
 pub fn run(args: &[String]) -> Result<(), String> {
     match args {
+        [cmd, state, ip, port, company, flags @ ..] if cmd == "serve-lan" => {
+            let ip = ip.parse().map_err(|_| "Enter a private IPv4 address")?;
+            let port = port.parse::<u16>().ok().filter(|port| *port != 0).ok_or("Invalid port")?;
+            let writes = flags.iter().any(|f| f == "--allow-entry");
+            let managed = flags.iter().any(|f| f == "--managed");
+            let mut public = None;
+            for flag in flags {
+                if matches!(flag.as_str(), "--allow-entry" | "--managed") { continue; }
+                let value = flag.strip_prefix("--public-ip=").ok_or("Unknown direct server option")?;
+                if public.is_some() { return Err("Provide only one public IP address".into()); }
+                public = Some(public_ipv4(value)?);
+            }
+            let mut host = DesktopHost::start_lan(Path::new(state), Path::new(company), ip, port, writes, public)?;
+            if managed {
+                println!("READY {} {}", host.addr, host.pin.as_deref().unwrap());
+                std::io::stdout().flush().map_err(|e| e.to_string())?;
+                // The launcher holds the pipe open; EOF also handles a desktop crash.
+                let _ = std::io::stdin().read(&mut [0]);
+                host.stop()?;
+            } else {
+                println!("ShopLedger listening on https://{} ({})", host.addr,
+                    if writes { "document entry enabled" } else { "read-only" });
+                host.worker.take().unwrap().join().map_err(|_| "Remote host stopped unexpectedly")??;
+            }
+        }
         [cmd, directory, username] if cmd == "set-password" => {
             let mut password = zeroize::Zeroizing::new(String::new());
             std::io::stdin()
@@ -594,23 +674,30 @@ pub(crate) struct DesktopHost {
 }
 
 impl DesktopHost {
+    #[cfg(test)]
     pub(crate) fn start(state: &Path, company: &Path, port: u16) -> Result<Self, String> {
-        Self::bind(state, company, Ipv4Addr::LOCALHOST, port, None)
+        Self::bind(state, company, Ipv4Addr::LOCALHOST, port, None, false)
     }
 
-    pub(crate) fn start_lan(state: &Path, company: &Path, ip: Ipv4Addr, port: u16) -> Result<Self, String> {
-        if !ip.is_private() { return Err("Enter the shop computer's private IPv4 address (for example, 192.168.1.20).".into()); }
+    fn start_lan(state: &Path, company: &Path, ip: Ipv4Addr, port: u16, writes: bool, public: Option<Ipv4Addr>) -> Result<Self, String> {
+        let [a, b, ..] = ip.octets();
+        if !(ip.is_private() || a == 100 && (64..=127).contains(&b)) {
+            return Err("Enter the shop computer's private LAN or VPN IPv4 address.".into());
+        }
         Host::open(state.into())?;
-        let (tls, pin) = lan_certificate(state, ip)?;
-        Self::bind(state, company, ip, port, Some((tls, pin)))
+        let (tls, pin) = direct_certificate(state, ip, public)?;
+        Self::bind(state, company, ip, port, Some((tls, pin)), writes)
     }
 
-    fn bind(state: &Path, company: &Path, ip: Ipv4Addr, port: u16, tls: Option<(TlsAcceptor, String)>) -> Result<Self, String> {
+    fn bind(state: &Path, company: &Path, ip: Ipv4Addr, port: u16, tls: Option<(TlsAcceptor, String)>, writes: bool) -> Result<Self, String> {
         let mut host = Host::open(state.into())?;
         let company = fs::canonicalize(company).map_err(|e| format!("Cannot locate company: {e}"))?;
         Store::read_backup(&company).map_err(|e| format!("Cannot read company: {e}"))?;
-        // The desktop holds an editable copy of the books. Do not enable a second writer.
+        // Store::save checks the persisted revision before replacing the books.
         host.company = Some(Arc::new(company));
+        host.allow_invoices = writes;
+        host.allow_bills = writes;
+        host.allow_payments = writes;
         let addr = SocketAddrV4::new(ip, port);
         let listener = std::net::TcpListener::bind(addr)
             .map_err(|e| format!("Cannot listen on {addr}: {e}"))?;
@@ -635,14 +722,11 @@ impl DesktopHost {
                     } => result,
                 }
             });
-            runtime.shutdown_timeout(Duration::from_secs(1));
+            // Wait for any already-running SQLite write before exiting the worker.
+            drop(runtime);
             result
         }).map_err(|e| e.to_string())?;
         Ok(Self { addr, pin, stop: Some(stop), worker: Some(worker) })
-    }
-
-    pub(crate) fn finished(&self) -> bool {
-        self.worker.as_ref().is_some_and(|worker| worker.is_finished())
     }
 
     pub(crate) fn stop(&mut self) -> Result<(), String> {
@@ -654,9 +738,24 @@ impl DesktopHost {
     }
 }
 
-fn lan_certificate(state: &Path, ip: Ipv4Addr) -> Result<(TlsAcceptor, String), String> {
+pub(crate) fn public_ipv4(value: &str) -> Result<Ipv4Addr, String> {
+    let ip: Ipv4Addr = value.trim().parse().map_err(|_| "Enter the public IPv4 address shown by your router")?;
+    let [a, b, c, _] = ip.octets();
+    if ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_documentation()
+        || a == 0 || a >= 224 || (a == 100 && (64..=127).contains(&b))
+        || (a == 198 && (18..=19).contains(&b)) || (a == 192 && b == 0 && c == 0)
+    {
+        return Err("This is not a public IPv4 address. If your provider uses shared addressing (CGNAT), use a private VPN or request a public IPv4 address.".into());
+    }
+    Ok(ip)
+}
+
+fn direct_certificate(state: &Path, ip: Ipv4Addr, public: Option<Ipv4Addr>) -> Result<(TlsAcceptor, String), String> {
     let _lock = registry::registry_lock(state)?;
-    let directory = state.join(format!("lan-{ip}"));
+    let directory = state.join(match public {
+        Some(public) => format!("direct-{ip}-{public}"),
+        None => format!("lan-{ip}"),
+    });
     if !directory.exists() {
         let temp = tempfile::tempdir_in(state).map_err(|e| e.to_string())?;
         #[cfg(unix)]
@@ -666,12 +765,11 @@ fn lan_certificate(state: &Path, ip: Ipv4Addr) -> Result<(TlsAcceptor, String), 
                 .map_err(|e| e.to_string())?;
         }
         // Publish the key and certificate together so a failed start cannot leave a half-pair.
-        let status = std::process::Command::new("openssl").current_dir(temp.path())
-            .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
-                "-days", "1825", "-subj", "/CN=ShopLedger LAN", "-addext", &format!("subjectAltName=IP:{ip}"),
-                "-addext", "basicConstraints=critical,CA:FALSE", "-keyout", "key.pem", "-out", "cert.pem"])
-            .output().map_err(|e| format!("Cannot start OpenSSL to create the LAN certificate: {e}"))?;
-        if !status.status.success() { return Err("OpenSSL could not create the LAN certificate.".into()); }
+        let names = std::iter::once(ip).chain(public).map(|address| address.to_string()).collect::<Vec<_>>();
+        let rcgen::CertifiedKey { cert, signing_key } = rcgen::generate_simple_self_signed(names)
+            .map_err(|e| format!("Could not create the direct server certificate: {e}"))?;
+        registry::atomic_registry_write(&temp.path().join("key.pem"), signing_key.serialize_pem().as_bytes())?;
+        registry::atomic_registry_write(&temp.path().join("cert.pem"), cert.pem().as_bytes())?;
         fs::rename(temp.path(), &directory).map_err(|e| e.to_string())?;
     }
     registry::private_directory(&directory, false)?;
@@ -834,6 +932,7 @@ fn router(host: Host) -> Router {
         .route("/v1/auth/login", post(login))
         .route("/v1/auth/session", get(session).delete(logout))
         .route("/v1/company/overview", get(company_overview))
+        .route("/v1/company/entry-options", post(entry_options))
         .route("/v1/company/workspaces/{kind}", post(mobile_workspace))
         .route("/v1/company/documents/search", post(search_documents))
         .route("/v1/company/profit-loss/{from}/{to}", get(profit_loss))
@@ -862,10 +961,13 @@ fn router(host: Host) -> Router {
             "/v1/company/bills/{id}/receipts/{name}",
             get(download_receipt),
         )
-        .route("/v1/company/invoices", post(record_invoice))
         .route("/v1/company/customers", post(create_customer))
         .route("/v1/company/backup", post(download_backup))
         .layer(DefaultBodyLimit::max(4096))
+        .route(
+            "/v1/company/invoices",
+            post(record_invoice).layer(DefaultBodyLimit::max(INVOICE_BODY_LIMIT)),
+        )
         .route("/v1/company/bills/{id}/receipts", post(upload_receipt))
         .layer(middleware::from_fn(no_store))
         .with_state(host)
@@ -969,16 +1071,21 @@ async fn document_detail(
             .iter()
             .find(|invoice| invoice.id == id)
             .ok_or(StatusCode::NOT_FOUND)?;
+        let draft_token = if allow_invoices
+            && invoice.status == "Draft"
+            && !data.is_estimate(invoice)
+            && !invoice.imported
+        {
+            estimate_fingerprint(&data, invoice)
+        } else {
+            None
+        };
+        let draft_customer = draft_token.as_ref().and_then(|_| {
+            data.customers.iter().find(|customer| customer.id == invoice.customer)
+        });
         Ok::<_, StatusCode>(DocumentDetail {
-            draft_token: if allow_invoices
-                && invoice.status == "Draft"
-                && !data.is_estimate(invoice)
-                && !invoice.imported
-            {
-                estimate_fingerprint(&data, invoice)
-            } else {
-                None
-            },
+            customer_id: draft_customer.map(|customer| customer.id),
+            draft_token,
             correction_token: if allow_corrections && correctable(&data, invoice) {
                 estimate_fingerprint(&data, invoice)
             } else {
@@ -1017,6 +1124,17 @@ async fn document_detail(
                     price: line.price,
                     amount: line.net(),
                     taxable: line.taxable,
+                    draft: draft_customer.map(|customer| DraftLineDetail {
+                        category: line.category.clone(),
+                        employee: line.employee.clone(),
+                        hours: line.hours,
+                        vehicle: line.vehicle,
+                        vehicle_fingerprint: line.vehicle.and_then(|index| {
+                            customer.vehicles.get(index).map(vehicle_fingerprint)
+                        }),
+                        package: line.service_package.as_ref().and_then(|package| package.id),
+                        package_name: line.service_package.as_ref().map(|package| package.name.clone()),
+                    }),
                 })
                 .collect(),
             remaining_lines: invoice.lines.len().saturating_sub(LINE_LIMIT),
@@ -1415,6 +1533,7 @@ async fn company_overview(
         let documents = document_summaries(&data, None).documents;
         let bills = bill_summaries(&data, None).bills;
         Ok::<_, StatusCode>(CompanyOverview {
+            entry_options: allow_invoices || allow_bills,
             mobile_workspaces: true,
             bills,
             name: data.settings.shop.chars().take(200).collect(),
@@ -1422,6 +1541,7 @@ async fn company_overview(
             allow_payments,
             allow_backups,
             invoice_options: allow_invoices.then(|| InvoiceOptions {
+                customer_lookup: true,
                 next: data.next,
                 vehicles: data
                     .customers
@@ -1464,6 +1584,150 @@ async fn company_overview(
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
     host.authorize(&headers, false)?;
     Ok(Json(overview))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum EntryKind {
+    Customers,
+    CustomerVehicles,
+    Items,
+    Packages,
+    Suppliers,
+    Metadata,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntryOptionsRequest {
+    kind: EntryKind,
+    #[serde(default)]
+    query: String,
+    date: Option<String>,
+    customer: Option<u64>,
+}
+
+async fn entry_options(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Json(input): Json<EntryOptionsRequest>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    host.authorize(&headers, false)?;
+    let permitted = match input.kind {
+        EntryKind::Suppliers => host.allow_bills,
+        _ => host.allow_invoices,
+    };
+    if !permitted {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if !entry_text(&input.query, 160, false)
+        || input.date.as_deref().is_some_and(|date| !date_valid(date))
+        || input.customer.is_some() && !matches!(input.kind, EntryKind::CustomerVehicles)
+    {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let path = host.company.clone().ok_or(StatusCode::NOT_FOUND)?;
+    let result = tokio::task::spawn_blocking(move || {
+        let data = Store::read_backup(&path).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        Ok::<_, StatusCode>(project_entry_options(&data, input))
+    })
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
+    host.authorize(&headers, false)?;
+    Ok(Json(result))
+}
+
+fn project_entry_options(data: &Data, input: EntryOptionsRequest) -> serde_json::Value {
+    use serde_json::json;
+    const LIMIT: usize = 40;
+    let query = input.query.trim().to_lowercase();
+    let matches = |fields: &[&str]| {
+        query.is_empty() || fields.iter().any(|field| field.to_lowercase().contains(&query))
+    };
+    let rows: Vec<_> = match input.kind {
+        EntryKind::Customers => data.customers.iter().rev()
+            .filter(|customer| matches(&[&customer.name, &customer.phone, &customer.email]))
+            .take(LIMIT)
+            .map(|customer| json!({"customer": customer.id,
+                "customer_name": customer.name.chars().take(160).collect::<String>(),
+                "phone": customer.phone.chars().take(64).collect::<String>()}))
+            .collect(),
+        EntryKind::CustomerVehicles => data
+            .customers
+            .iter()
+            .rev()
+            .filter(|customer| input.customer.is_none_or(|id| customer.id == id))
+            .flat_map(|customer| {
+                customer.vehicles.iter().enumerate().map(move |(index, vehicle)| {
+                    (customer, index, vehicle)
+                })
+            })
+            .filter(|(customer, _, vehicle)| {
+                matches(&[&customer.name, &vehicle.name, &vehicle.plate, &vehicle.vin])
+            })
+            .take(LIMIT)
+            .map(|(customer, index, vehicle)| {
+                let customer_name: String = customer.name.chars().take(160).collect();
+                let vehicle_name: String = vehicle.name.chars().take(160).collect();
+                let plate: String = vehicle.plate.chars().take(32).collect();
+                let label = if plate.is_empty() {
+                    format!("{customer_name} / {vehicle_name} ({})", index + 1)
+                } else {
+                    format!("{customer_name} / {vehicle_name} ({plate})")
+                };
+                json!({ "customer": customer.id, "index": index, "label": label,
+                    "customer_name": customer_name, "vehicle_name": vehicle_name, "plate": plate,
+                    "mileage": vehicle.mileage.chars().take(64).collect::<String>(),
+                    "fingerprint": vehicle_fingerprint(vehicle) })
+            })
+            .collect(),
+        EntryKind::Items => data.catalog.iter()
+            .filter(|item| matches(&[&item.name, &item.category]))
+            .filter(|item| INVOICE_CATEGORIES.contains(&item.category.as_str())
+                && valid_entry_price(&item.name, 1, item.price, item.hours))
+            .take(LIMIT)
+            .map(|item| json!({ "description": item.name, "category": item.category,
+                "price": item.price, "taxable": item.taxable, "hours": item.hours }))
+            .collect(),
+        EntryKind::Packages => data.ops.packages.iter()
+            .filter(|package| matches(&[&package.name]))
+            .filter(|package| {
+                (1..=INVOICE_LINE_LIMIT).contains(&package.lines.len())
+                    && package.lines.iter().all(|line| INVOICE_CATEGORIES.contains(&line.category.as_str())
+                        && valid_entry_price(&line.description, line.qty, line.price, line.hours))
+                    && package.lines.iter().map(Line::net).sum::<i64>() <= INVOICE_GROSS_LIMIT
+            })
+            .take(LIMIT)
+            .map(|package| {
+                let lines: Vec<_> = package.lines.iter().map(|line| json!({
+                    "description": line.description, "category": line.category,
+                    "quantity": line.qty, "price": line.price, "taxable": line.taxable,
+                    "hours": line.hours,
+                })).collect();
+                json!({ "id": package.id, "name": package.name.chars().take(160).collect::<String>(), "lines": lines })
+            })
+            .collect(),
+        EntryKind::Suppliers => data.ops.vendors.iter()
+            .filter(|vendor| matches(&[&vendor.name, &vendor.category]))
+            .filter(|vendor| !vendor.name.trim().is_empty() && entry_text(&vendor.name, 160, false))
+            .take(LIMIT)
+            .map(|vendor| json!({ "id": vendor.id, "name": vendor.name,
+                "category": vendor.category.chars().take(160).collect::<String>(),
+                "net_days": data.vendor_terms_days(&vendor.name) }))
+            .collect(),
+        EntryKind::Metadata => {
+            let date = input.date.unwrap_or_else(crate::data::today);
+            let employees: Vec<_> = data.ops.employees.iter()
+                .filter(|name| !name.trim().is_empty() && entry_text(name, 160, false))
+                .take(LIMIT).collect();
+            let messages: Vec<_> = data.ops.invoice_messages.iter()
+                .filter(|message| entry_text(&message.label, 160, false) && entry_text(&message.text, 4000, true))
+                .take(LIMIT).collect();
+            return json!({ "employees": employees, "messages": messages,
+                "tax_rate": data.tax_rate(&date), "estimate_valid_days": data.ops.estimate_valid_days });
+        }
+    };
+    json!({ "rows": rows })
 }
 
 #[derive(Deserialize)]
@@ -1683,6 +1947,109 @@ fn vehicle_fingerprint(vehicle: &Vehicle) -> String {
     registry::hex(&Sha256::digest(identity.to_string()))
 }
 
+fn entry_text(text: &str, limit: usize, multiline: bool) -> bool {
+    text.len() <= limit
+        && !text.chars().any(|c| c.is_control() && !(multiline && matches!(c, '\n' | '\r' | '\t')))
+}
+
+fn valid_entry_price(description: &str, quantity: i64, price: i64, hours: i64) -> bool {
+    !description.trim().is_empty()
+        && entry_text(description, 240, false)
+        && (1..=10_000).contains(&quantity)
+        && (0..=INVOICE_UNIT_PRICE_LIMIT).contains(&price)
+        && (0..=1_000_000).contains(&hours)
+}
+
+fn check_vehicle(customer: &Customer, index: usize, fingerprint: &str) -> Result<(), StatusCode> {
+    if customer.vehicles.get(index).is_none_or(|v| vehicle_fingerprint(v) != fingerprint) {
+        return Err(StatusCode::CONFLICT);
+    }
+    Ok(())
+}
+
+impl InvoiceInputLine {
+    fn apply(self, data: &Data, customer: &Customer, line: &mut Line) -> Result<bool, StatusCode> {
+        let bad = StatusCode::UNPROCESSABLE_ENTITY;
+        let price = self.unit_price.unwrap_or(0);
+        if !valid_entry_price(&self.description, self.quantity, price, self.hours.unwrap_or(0))
+            || self.category != line.category && !INVOICE_CATEGORIES.contains(&self.category.as_str())
+        {
+            return Err(bad);
+        }
+        let mut changed = line.description != self.description.trim()
+            || line.category != self.category || line.qty != self.quantity
+            || line.price != price || line.taxable != self.taxable;
+        line.description = self.description.trim().into();
+        line.category = self.category;
+        line.qty = self.quantity;
+        line.price = price;
+        line.taxable = self.taxable;
+        if let Some(employee) = self.employee {
+            let name = employee.trim();
+            if !entry_text(&employee, 160, false)
+                || !name.is_empty() && !data.ops.employees.iter().any(|employee| employee == name)
+            {
+                return Err(bad);
+            }
+            changed |= line.employee != name;
+            line.employee = name.into();
+        }
+        if let Some(hours) = self.hours {
+            changed |= line.hours != hours;
+            line.hours = hours;
+        }
+        match (self.vehicle, self.vehicle_fingerprint) {
+            (Some(index), Some(fingerprint)) => {
+                check_vehicle(customer, index, &fingerprint)?;
+                changed |= line.vehicle != Some(index);
+                line.vehicle = Some(index);
+            }
+            (None, None) => {}
+            _ => return Err(bad),
+        }
+        if let Some(id) = self.package {
+            let package = data.ops.packages.iter().find(|package| package.id == id)
+                .ok_or(StatusCode::CONFLICT)?;
+            changed |= line.service_package.as_ref().is_none_or(|old| old.id != Some(id) || old.name != package.name);
+            line.service_package = Some(ServicePackageRef { id: Some(id), name: package.name.clone() });
+        }
+        Ok(changed)
+    }
+}
+
+fn empty_entry_line() -> Line {
+    Line {
+        description: String::new(), category: String::new(), qty: 0, price: 0,
+        taxable: false, hours: 0, employee: String::new(), vehicle: None, service_package: None,
+    }
+}
+
+fn apply_total_target(invoice: &mut Invoice, blank: Option<usize>, target: Option<i64>) -> bool {
+    let gross = invoice.lines.iter().map(Line::net).sum::<i64>();
+    if gross > INVOICE_GROSS_LIMIT || !(0..=10_000).contains(&invoice.rate) {
+        return false;
+    }
+    if let Some(index) = blank {
+        let Some(target) = target else { return false };
+        // Once the discount is covered, adding to a taxable quantity-one line
+        // increases the total monotonically, including proportional tax and rounding.
+        let mut low = (invoice.discount - gross).max(0);
+        let mut high = INVOICE_UNIT_PRICE_LIMIT.min(INVOICE_GROSS_LIMIT - gross);
+        while low <= high {
+            let mid = low + (high - low) / 2;
+            invoice.lines[index].price = mid;
+            match invoice.total().cmp(&target) {
+                std::cmp::Ordering::Less => low = mid + 1,
+                std::cmp::Ordering::Greater => high = mid - 1,
+                std::cmp::Ordering::Equal => return true,
+            }
+        }
+        false
+    } else {
+        invoice.discount <= gross && target.is_none_or(|target| target == invoice.total())
+    }
+}
+
 async fn create_customer(
     State(host): State<Host>,
     headers: HeaderMap,
@@ -1746,15 +2113,12 @@ async fn record_invoice(
     if !date_valid(&input.date)
         || (!input.due.is_empty() && (!date_valid(&input.due) || input.due < input.date))
         || (input.estimate && (input.draft || !input.due.is_empty()))
-        || !(1..=6).contains(&input.lines.len())
-        || input.lines.iter().any(|line| {
-            line.description.trim().is_empty()
-                || line.description.len() > 240
-                || line.description.chars().any(char::is_control)
-                || !INVOICE_CATEGORIES.contains(&line.category.as_str())
-                || !(1..=10000).contains(&line.quantity)
-                || !(0..=100_000_000).contains(&line.unit_price)
-        })
+        || !(1..=INVOICE_LINE_LIMIT).contains(&input.lines.len())
+        || input.discount.is_some_and(|n| !(0..=INVOICE_GROSS_LIMIT).contains(&n))
+        || input.total_target.is_some_and(|n| !(1..=2 * INVOICE_GROSS_LIMIT).contains(&n))
+        || input.mileage.as_deref().is_some_and(|s| !entry_text(s, 64, false))
+        || input.note.as_deref().is_some_and(|s| !entry_text(s, 4000, true))
+        || input.valid_until.as_ref().is_some_and(|d| !input.estimate || !date_valid(d) || d < &input.date)
     {
         return Err(bad);
     }
@@ -1763,17 +2127,14 @@ async fn record_invoice(
         if data.next != input.expected_next {
             return Err(StatusCode::CONFLICT);
         }
-        let vehicle = data
+        let customer = data
             .customers
             .iter()
             .find(|customer| customer.id == input.customer)
-            .and_then(|customer| customer.vehicles.get(input.vehicle))
             .ok_or(StatusCode::CONFLICT)?;
-        if vehicle_fingerprint(vehicle) != input.fingerprint {
-            return Err(StatusCode::CONFLICT);
-        }
+        check_vehicle(customer, input.vehicle, &input.fingerprint)?;
         let due = if input.estimate {
-            crate::estimates::plus_days(&input.date, data.ops.estimate_valid_days)
+            input.valid_until.clone().unwrap_or_else(|| crate::estimates::plus_days(&input.date, data.ops.estimate_valid_days))
         } else if input.due.is_empty() {
             data.customer_due_date(input.customer, &input.date)
         } else {
@@ -1782,32 +2143,34 @@ async fn record_invoice(
         if due < input.date {
             return Err(bad);
         }
-        let invoice = Invoice {
+        let mut lines = Vec::with_capacity(input.lines.len());
+        let mut blank = None;
+        for item in input.lines {
+            if !INVOICE_CATEGORIES.contains(&item.category.as_str()) {
+                return Err(bad);
+            }
+            if item.unit_price.is_none() {
+                if input.total_target.is_none() || blank.is_some() || item.quantity != 1 || !item.taxable {
+                    return Err(bad);
+                }
+                blank = Some(lines.len());
+            }
+            let mut line = empty_entry_line();
+            item.apply(data, customer, &mut line)?;
+            lines.push(line);
+        }
+        let mut invoice = Invoice {
             id: 0,
             number: data.next_document_number(input.estimate),
             customer: input.customer,
             vehicle: input.vehicle,
-            mileage: String::new(),
+            mileage: input.mileage.unwrap_or_default().trim().into(),
             rate: data.tax_rate(&input.date),
             date: input.date,
             due,
-            lines: input
-                .lines
-                .into_iter()
-                .map(|line| Line {
-                    description: line.description.trim().into(),
-                    category: line.category,
-                    qty: line.quantity,
-                    price: line.unit_price,
-                    taxable: line.taxable,
-                    hours: 0,
-                    employee: String::new(),
-                    vehicle: None,
-                    service_package: None,
-                })
-                .collect(),
-            discount: 0,
-            note: String::new(),
+            lines,
+            discount: input.discount.unwrap_or(0),
+            note: input.note.unwrap_or_default(),
             status: if input.estimate {
                 "Estimate"
             } else if input.draft {
@@ -1819,10 +2182,15 @@ async fn record_invoice(
             imported: false,
             tax_override: None,
         };
-        if invoice.total() <= 0 {
+        if !apply_total_target(&mut invoice, blank, input.total_target) || invoice.total() <= 0 {
             return Err(bad);
         }
-        data.issue(invoice).map_err(|_| bad)
+        data.issue(invoice).map_err(|_| bad)?;
+        if let Some(until) = input.valid_until {
+            let id = data.invoices.last().ok_or(bad)?.id;
+            data.set_estimate_expiry(id, &until).map_err(|_| bad)?;
+        }
+        Ok(())
     })
     .await
 }
@@ -1862,6 +2230,7 @@ async fn edit_draft_line(
         || !(0..=100_000_000).contains(&input.price)
         || !date_valid(&input.date)
         || registry::decode_hex::<32>(&input.fingerprint).is_none()
+        || input.clear_vehicle && (input.vehicle.is_some() || input.vehicle_fingerprint.is_some())
         || input
             .append_category
             .as_ref()
@@ -1871,41 +2240,36 @@ async fn edit_draft_line(
     }
     write_company(host, headers, input.date.clone(), move |data| {
         let mut draft = matching_draft(data, id, &input.date, &input.fingerprint)?.clone();
-        if let Some(category) = input.append_category {
-            if draft.lines.len() >= 6 || input.index != draft.lines.len() {
+        let customer = data.customers.iter().find(|customer| customer.id == draft.customer)
+            .ok_or(StatusCode::CONFLICT)?;
+        let category = if let Some(category) = input.append_category {
+            if draft.lines.len() >= INVOICE_LINE_LIMIT || input.index != draft.lines.len() {
                 return Err(bad);
             }
-            draft.lines.push(Line {
-                description: input.description.trim().into(),
-                category,
-                qty: input.quantity,
-                price: input.price,
-                taxable: input.taxable,
-                hours: 0,
-                employee: String::new(),
-                vehicle: None,
-                service_package: None,
-            });
-            return data.save_estimate(draft).map_err(|_| bad);
+            draft.lines.push(empty_entry_line());
+            category
+        } else {
+            draft.lines.get(input.index).ok_or(bad)?.category.clone()
+        };
+        let line = &mut draft.lines[input.index];
+        let mut changed = InvoiceInputLine {
+            description: input.description,
+            category,
+            quantity: input.quantity,
+            unit_price: Some(input.price),
+            taxable: input.taxable,
+            employee: input.employee,
+            hours: input.hours,
+            vehicle: input.vehicle,
+            vehicle_fingerprint: input.vehicle_fingerprint,
+            package: input.package,
+        }.apply(data, customer, line)?;
+        if input.clear_vehicle {
+            changed |= line.vehicle.take().is_some();
         }
-        let line = draft.lines.get_mut(input.index).ok_or(bad)?;
-        if (
-            line.description.as_str(),
-            line.qty,
-            line.price,
-            line.taxable,
-        ) == (
-            input.description.trim(),
-            input.quantity,
-            input.price,
-            input.taxable,
-        ) {
+        if !changed || draft.lines.iter().map(|line| line.net() as i128).sum::<i128>() > INVOICE_GROSS_LIMIT as i128 {
             return Err(bad);
         }
-        line.description = input.description.trim().into();
-        line.qty = input.quantity;
-        line.price = input.price;
-        line.taxable = input.taxable;
         data.save_estimate(draft).map_err(|_| bad)
     })
     .await
@@ -2291,20 +2655,39 @@ mod tests {
     use tower::ServiceExt;
 
     #[test]
+    fn outside_address_must_be_public_and_certificate_covers_both_addresses() {
+        for ip in ["192.168.1.5", "100.64.0.5", "127.0.0.1", "203.0.113.5", "224.0.0.1"] {
+            assert!(public_ipv4(ip).is_err(), "{ip}");
+        }
+        let outside = public_ipv4("8.8.8.8").unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let inside = Ipv4Addr::LOCALHOST;
+        let (_, pin) = direct_certificate(state.path(), inside, Some(outside)).unwrap();
+        let cert = fs::read(state.path().join(format!("direct-{inside}-{outside}/cert.pem"))).unwrap();
+        assert_eq!(direct_certificate(state.path(), inside, Some(outside)).unwrap().1, pin);
+        let cert = CertificateDer::from_pem_slice(&cert).unwrap();
+        let parsed = tokio_rustls::rustls::server::ParsedCertificate::try_from(&cert).unwrap();
+        for ip in [inside, outside] {
+            let name = tokio_rustls::rustls::pki_types::ServerName::from(std::net::IpAddr::V4(ip));
+            tokio_rustls::rustls::client::verify_server_name(&parsed, &name).unwrap();
+        }
+    }
+
+    #[test]
     fn desktop_lan_host_uses_stable_certificate_and_requires_tls_trust() {
         let directory = tempfile::tempdir().unwrap();
         let state = directory.path().join("private");
         let company = directory.path().join("books.sqlite");
         set_password(&state, "owner", "desktop-lan-test-password").unwrap();
         Store::open(company.clone()).unwrap().save(&Data::demo()).unwrap();
-        assert!(DesktopHost::start_lan(&state, &company, Ipv4Addr::LOCALHOST, 0).is_err());
+        assert!(DesktopHost::start_lan(&state, &company, Ipv4Addr::LOCALHOST, 0, true, None).is_err());
 
         // Test the same TLS path on loopback without relying on an available LAN interface.
         let ip = Ipv4Addr::LOCALHOST;
-        let (tls, pin) = lan_certificate(&state, ip).unwrap();
-        assert_eq!(lan_certificate(&state, ip).unwrap().1, pin);
+        let (tls, pin) = direct_certificate(&state, ip, None).unwrap();
+        assert_eq!(direct_certificate(&state, ip, None).unwrap().1, pin);
         let certificate = fs::read(state.join(format!("lan-{ip}/cert.pem"))).unwrap();
-        let host = DesktopHost::bind(&state, &company, ip, 0, Some((tls, pin.clone()))).unwrap();
+        let host = DesktopHost::bind(&state, &company, ip, 0, Some((tls, pin.clone())), true).unwrap();
         assert_eq!(host.pin.as_deref(), Some(pin.as_str()));
         let url = format!("https://{}/v1/company/overview", host.addr);
         let client = || reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(3));
@@ -2394,6 +2777,28 @@ mod tests {
         company.settings.shop = "Remote fixture shop".into();
         company.settings.lock_date = "2020-01-01".into();
         company.ops.smtp_email = "internal-config@example.test".into();
+        company.ops.employees.push("Mobile fixture tech".into());
+        let customer = company.customers.last_mut().unwrap();
+        customer.vehicles.push(Vehicle {
+            name: "Mobile fixture van".into(),
+            plate: "FIXTURE-XYZ".into(),
+            ..Default::default()
+        });
+        let mut package_line = empty_entry_line();
+        package_line.description = "Mobile fixture service".into();
+        package_line.category = "Labour".into();
+        package_line.qty = 2;
+        package_line.price = 2000;
+        package_line.taxable = true;
+        package_line.hours = 75;
+        let package_id = company.id();
+        company.ops.packages.push(crate::ops::Package {
+            id: package_id, name: "Mobile fixture package".into(), lines: vec![package_line], target: 0,
+        });
+        company.catalog.extend((0..42).map(|n| crate::data::Item {
+            cost: 600, name: format!("Mobile fixture item {n}"), category: "Parts".into(),
+            price: 775, hours: 0, taxable: true,
+        }));
         company.ops.attachments.push(crate::ops::Attachment {
             expense: company.expenses[0].id,
             file: "receipt-fixture.png".into(),
@@ -2413,6 +2818,7 @@ mod tests {
         host.allow_payments = true;
         host.allow_backups = true;
         host.allow_bills = true;
+        let bill_entry_only = router(host.clone());
         host.allow_invoices = true;
         let app = router(host);
         let overview_uri = "/v1/company/overview";
@@ -2470,7 +2876,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(overview["name"], "Remote fixture shop");
         assert_eq!(overview["mobile_workspaces"], true);
-        assert_eq!(overview.as_object().unwrap().len(), 8);
+        assert_eq!(overview.as_object().unwrap().len(), 9);
         let documents = overview["documents"].as_array().unwrap();
         assert_eq!(documents.len(), company.invoices.len().min(50));
         assert!(!documents.is_empty());
@@ -2828,6 +3234,111 @@ mod tests {
                 .count(),
             4
         );
+
+        let options_uri = "/v1/company/entry-options";
+        let look_up = |kind: &str, query: &str| json!({"kind":kind,"query":query});
+        assert_eq!(overview["entry_options"], true);
+        assert_eq!(request(&app, "POST", options_uri, look_up("items", ""), None).await.0,
+            StatusCode::UNAUTHORIZED);
+        assert_eq!(request(&read_only, "POST", options_uri, look_up("suppliers", ""), Some(token)).await.0,
+            StatusCode::FORBIDDEN);
+        assert_eq!(request(&bill_entry_only, "POST", options_uri, look_up("items", ""), Some(token)).await.0,
+            StatusCode::FORBIDDEN);
+        let (status, suppliers) = request(&bill_entry_only, "POST", options_uri, look_up("suppliers", ""), Some(token)).await;
+        assert_eq!(status, StatusCode::OK);
+        let supplier = &suppliers["rows"][0];
+        assert_eq!(supplier["net_days"], updated.vendor_terms_days(supplier["name"].as_str().unwrap()));
+        assert!(supplier.get("email").is_none());
+        let (status, items) = request(&app, "POST", options_uri, look_up("items", "mOBILE FIXTURE item"), Some(token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(items["rows"].as_array().unwrap().len(), 40);
+        assert_eq!(items["rows"][0]["price"], 775);
+        assert!(items["rows"][0].get("cost").is_none());
+        let (status, packages) = request(&app, "POST", options_uri, look_up("packages", "fixture PACKAGE"), Some(token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(packages["rows"][0]["id"], package_id);
+        assert_eq!(packages["rows"][0]["lines"][0]["quantity"], 2);
+        assert_eq!(packages["rows"][0]["lines"][0]["hours"], 75);
+        let (status, metadata) = request(&app, "POST", options_uri, json!({"kind":"metadata","date":"2026-01-02"}), Some(token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(metadata["tax_rate"], updated.tax_rate("2026-01-02"));
+        assert!(metadata["employees"].as_array().unwrap().contains(&json!("Mobile fixture tech")));
+        let (status, customers) = request(&app, "POST", options_uri,
+            look_up("customers", ""), Some(token)).await;
+        assert_eq!(status, StatusCode::OK);
+        let matches = customers["rows"].as_array().unwrap().iter()
+            .filter(|row| row["customer"] == vehicle["customer"]).collect::<Vec<_>>();
+        assert_eq!(matches.len(), 1, "customers are listed once even with multiple vehicles");
+        assert!(matches[0].get("fingerprint").is_none());
+        let (status, vehicles) = request(&app, "POST", options_uri, json!({"kind":"customer-vehicles",
+            "query":"fixture-xyz","customer":vehicle["customer"]}), Some(token)).await;
+        assert_eq!(status, StatusCode::OK);
+        let van = &vehicles["rows"][0];
+        assert_eq!(van["plate"], "FIXTURE-XYZ");
+        assert_ne!(van["index"], vehicle["index"]);
+
+        let mut priced_lines = vec![json!({"description":"x".repeat(240),"category":"Parts",
+            "quantity":1,"unit_price":100,"taxable":false}); INVOICE_LINE_LIMIT];
+        priced_lines[0] = json!({"description":"Mobile fixture service","category":"Labour",
+            "quantity":1,"unit_price":null,"taxable":true,"employee":"Mobile fixture tech","hours":75,
+            "vehicle":van["index"],"vehicle_fingerprint":van["fingerprint"],"package":package_id});
+        let target = 6900 - 100 + crate::data::tax(2000 - 100 * 2000 / 6900, updated.tax_rate(&date));
+        let mut mobile = json!({"expected_next":updated.next,"customer":vehicle["customer"],
+            "vehicle":vehicle["index"],"fingerprint":vehicle["fingerprint"],"date":date,"due":"",
+            "draft":true,"discount":100,"mileage":"124000","note":"Fixture\nmessage",
+            "total_target":target,"lines":priced_lines});
+        assert!(mobile.to_string().len() > 4096);
+        let mut invalid = mobile.clone();
+        invalid["lines"][0]["vehicle_fingerprint"] = vehicle["fingerprint"].clone();
+        assert_eq!(request(&app, "POST", invoices, invalid, Some(token)).await.0, StatusCode::CONFLICT);
+        let mut invalid = mobile.clone();
+        invalid["lines"][0]["employee"] = json!("Unknown employee");
+        assert_eq!(request(&app, "POST", invoices, invalid, Some(token)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        let mut invalid = mobile.clone();
+        invalid["lines"].as_array_mut().unwrap().push(priced_lines[1].clone());
+        assert_eq!(request(&app, "POST", invoices, invalid, Some(token)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(request(&app, "POST", options_uri, look_up("items", &"x".repeat(5000)), Some(token)).await.0,
+            StatusCode::PAYLOAD_TOO_LARGE);
+        let mut invalid = mobile.clone();
+        invalid["note"] = json!("x".repeat(INVOICE_BODY_LIMIT));
+        assert_eq!(request(&app, "POST", invoices, invalid, Some(token)).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(request(&app, "POST", invoices, mobile.clone(), Some(token)).await.0, StatusCode::NO_CONTENT);
+        let stored = Store::read_backup(&dir.join("fixture.sqlite")).unwrap();
+        let draft = stored.invoices.last().unwrap();
+        assert_eq!(draft.total(), target);
+        assert_eq!(draft.discount, 100);
+        assert_eq!(draft.mileage, "124000");
+        assert_eq!(draft.note, "Fixture\nmessage");
+        assert_eq!(draft.lines.len(), INVOICE_LINE_LIMIT);
+        assert_eq!(draft.lines[0].price, 2000);
+        assert_eq!(draft.lines[0].service_package.as_ref().unwrap().name, "Mobile fixture package");
+        assert_eq!(stored.journal.len(), updated.journal.len());
+
+        let draft_uri = format!("/v1/company/documents/{}", draft.id);
+        let (_, detail) = request(&app, "GET", &draft_uri, Value::Null, Some(token)).await;
+        assert_eq!(detail["customer_id"], vehicle["customer"]);
+        assert_eq!(detail["lines"][0]["vehicle_fingerprint"], van["fingerprint"]);
+        assert_eq!(detail["lines"][0]["package"], package_id);
+        let edit = json!({"index":0,"fingerprint":detail["draft_token"],"date":date,
+            "description":"Mobile fixture service", "quantity":1,"price":2000,"taxable":true,
+            "hours":85,"clear_vehicle":true});
+        let line_uri = format!("{draft_uri}/draft-line");
+        assert_eq!(request(&app, "POST", &line_uri, edit, Some(token)).await.0, StatusCode::NO_CONTENT);
+        let edited = Store::read_backup(&dir.join("fixture.sqlite")).unwrap();
+        let line = &edited.invoices.last().unwrap().lines[0];
+        assert_eq!(line.hours, 85);
+        assert_eq!(line.employee, "Mobile fixture tech");
+        assert_eq!(line.vehicle, None);
+        assert_eq!(line.service_package.as_ref().unwrap().id, Some(package_id));
+
+        let until = crate::estimates::plus_days(&date, 45);
+        mobile["draft"] = json!(false);
+        mobile["estimate"] = json!(true);
+        mobile["valid_until"] = json!(until);
+        mobile["expected_next"] = json!(edited.next);
+        assert_eq!(request(&app, "POST", invoices, mobile, Some(token)).await.0, StatusCode::NO_CONTENT);
+        let estimate = Store::read_backup(&dir.join("fixture.sqlite")).unwrap();
+        assert_eq!(estimate.estimate_expiry(estimate.invoices.last().unwrap()), until);
 
         set_password(&dir, username, password).unwrap();
         assert_eq!(

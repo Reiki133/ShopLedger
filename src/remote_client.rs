@@ -12,12 +12,29 @@ use crate::{
 };
 use ed25519_dalek::{Signer, SigningKey};
 use eframe::egui::{self, CentralPanel, Context, TextEdit};
-use reqwest::{blocking::Client, StatusCode};
+use reqwest::{
+    blocking::{Client, RequestBuilder},
+    Method, StatusCode,
+};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{io::Read, sync::mpsc, time::Duration};
-use url::Url;
+use std::{
+    io::Read,
+    sync::{mpsc, Arc},
+    time::Duration,
+};
+use tokio_rustls::rustls::{
+    self,
+    client::{
+        danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+        Resumption, WebPkiServerVerifier,
+    },
+    crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider},
+    pki_types::{CertificateDer, ServerName, UnixTime},
+    CertificateError, DigitallySignedStruct, RootCertStore, SignatureScheme,
+};
+use url::{Host, Url};
 use zeroize::Zeroizing;
 
 const PROFILE: &str = "remote-profile-v1";
@@ -28,6 +45,8 @@ struct Profile {
     server: String,
     id: String,
     username: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pin: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +56,8 @@ struct Invitation {
     server: String,
     id: String,
     secret: String,
+    #[serde(skip)]
+    pin: Option<String>,
 }
 
 impl Invitation {
@@ -45,22 +66,42 @@ impl Invitation {
         if input.len() > 4096 {
             return Err("Invitation is too large".into());
         }
-        if input.contains("#shopledger-lan-v1-") {
-            return Err("Use the Android app with a direct LAN pairing link. For desktop remote access, use HTTPS proxy mode.".into());
-        }
-        let invite: Self = if let Some((server, code)) = input.split_once("#shopledger-v1-") {
-            if code.len() != 96 || !code.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-                return Err("Paste the full ShopLedger pairing link".into());
-            }
-            Self { version: 1, server: server.into(), id: code[..32].into(), secret: code[32..].into() }
-        } else {
+        let invite: Self = if input.starts_with('{') {
             serde_json::from_str(input).map_err(|_| "Paste the full device invitation")?
+        } else {
+            const INVALID_LINK: &str = "Paste the full ShopLedger pairing link";
+            let (server, fragment) = input.split_once('#').ok_or(INVALID_LINK)?;
+            let (code, pin) = if let Some(pinned) = fragment
+                .strip_prefix("shopledger-lan-v1-")
+                .or_else(|| fragment.strip_prefix("shopledger-direct-v1-"))
+            {
+                let (code, pin) = pinned.split_once('-').ok_or(INVALID_LINK)?;
+                (code, Some(pin.to_owned()))
+            } else {
+                (
+                    fragment.strip_prefix("shopledger-v1-").ok_or(INVALID_LINK)?,
+                    None,
+                )
+            };
+            if registry::decode_hex::<48>(code).is_none() {
+                return Err(INVALID_LINK.into());
+            }
+            Self {
+                version: 1,
+                server: server.into(),
+                id: code[..32].into(),
+                secret: code[32..].into(),
+                pin,
+            }
         };
         if invite.version != 1 || registry::decode_hex::<32>(&invite.secret).is_none() {
             return Err("Invalid device invitation".into());
         }
         registry::checked_id(&invite.id)?;
-        origin(&invite.server)?;
+        let url = origin(&invite.server)?;
+        if let Some(pin) = &invite.pin {
+            pinned_identity(&url, pin)?;
+        }
         Ok(invite)
     }
 }
@@ -81,19 +122,134 @@ fn origin(server: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-fn transport() -> Result<Client, String> {
-    Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|_| "Could not initialize HTTPS".into())
+fn pinned_identity(url: &Url, pin: &str) -> Result<([u8; 32], ServerName<'static>), String> {
+    let pin = registry::decode_hex::<32>(pin).ok_or("Invalid ShopLedger certificate pin")?;
+    let ip = match url.host() {
+        Some(Host::Ipv4(ip)) => std::net::IpAddr::V4(ip),
+        Some(Host::Ipv6(ip)) => std::net::IpAddr::V6(ip),
+        _ => return Err("Pinned ShopLedger pairing requires an IP address".into()),
+    };
+    Ok((pin, ServerName::from(ip)))
 }
 
-fn endpoint(server: &str, action: &str) -> Result<Url, String> {
-    origin(server)?
-        .join(&format!("v1/auth/{action}"))
-        .map_err(|_| "Invalid server endpoint".into())
+#[derive(Debug)]
+struct PinnedCertificate {
+    pin: [u8; 32],
+    name: ServerName<'static>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl ServerCertVerifier for PinnedCertificate {
+    fn verify_server_cert(
+        &self,
+        leaf: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        name: &ServerName<'_>,
+        _ocsp: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        if name != &self.name {
+            return Err(CertificateError::NotValidForName.into());
+        }
+        if <[u8; 32]>::from(Sha256::digest(leaf.as_ref())) != self.pin {
+            return Err(CertificateError::ApplicationVerificationFailure.into());
+        }
+
+        // The matching self-signed leaf is the only trust anchor. WebPKI still
+        // checks its validity period, server usage, and IP subject alternative name.
+        let mut roots = RootCertStore::empty();
+        roots.add(leaf.clone())?;
+        let verifier =
+            WebPkiServerVerifier::builder_with_provider(Arc::new(roots), self.provider.clone())
+                .build()
+                .map_err(|_| CertificateError::ApplicationVerificationFailure)?;
+        verifier.verify_server_cert(leaf, &[], name, &[], now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(
+            message,
+            cert,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(
+            message,
+            cert,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+#[derive(Clone)]
+struct RemoteHttp {
+    client: Client,
+    origin: Url,
+}
+
+impl RemoteHttp {
+    fn new(profile: &Profile) -> Result<Self, String> {
+        let origin = origin(&profile.server)?;
+        let mut builder = Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15));
+        if let Some(pin) = &profile.pin {
+            let (pin, name) = pinned_identity(&origin, pin)?;
+            #[allow(deprecated)] // Match the host's ring TLS provider.
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
+                .with_safe_default_protocol_versions()
+                .map_err(|_| "Could not initialize pinned HTTPS")?
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(PinnedCertificate {
+                    pin,
+                    name,
+                    provider,
+                }))
+                .with_no_client_auth();
+            // Require a fresh certificate check on each new TLS connection.
+            tls.resumption = Resumption::disabled();
+            builder = builder.no_proxy().use_preconfigured_tls(tls);
+        }
+        let client = builder.build().map_err(|_| "Could not initialize HTTPS")?;
+        Ok(Self { client, origin })
+    }
+
+    fn request(&self, method: Method, path: &str) -> Result<RequestBuilder, String> {
+        let url = self
+            .origin
+            .join(path)
+            .map_err(|_| "Invalid server endpoint")?;
+        if url.origin() != self.origin.origin()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+        {
+            return Err("Request does not match the approved ShopLedger server".into());
+        }
+        Ok(self.client.request(method, url))
+    }
 }
 
 fn status(value: StatusCode) -> String {
@@ -106,7 +262,7 @@ fn status(value: StatusCode) -> String {
     }
 }
 
-fn send(request: reqwest::blocking::RequestBuilder) -> Result<reqwest::blocking::Response, String> {
+fn send(request: RequestBuilder) -> Result<reqwest::blocking::Response, String> {
     request.send().map_err(|error| {
         if error.is_timeout() { "The server did not respond in time".into() }
         else { "Could not connect securely to the ShopLedger server. Check the address and HTTPS certificate.".into() }
@@ -163,6 +319,7 @@ fn device_key(profile: &Profile, allow_new: bool) -> Result<SigningKey, String> 
 
 struct Connection {
     profile: Profile,
+    http: RemoteHttp,
     token: Zeroizing<String>,
 }
 
@@ -176,21 +333,20 @@ struct Token {
 }
 
 fn sign_in(
-    client: &Client,
+    http: &RemoteHttp,
     profile: &Profile,
     password: &str,
     key: &SigningKey,
 ) -> Result<Zeroizing<String>, String> {
     let challenge: Challenge = json_response(send(
-        client
-            .post(endpoint(&profile.server, "challenge")?)
+        http.request(Method::POST, "v1/auth/challenge")?
             .json(&json!({"device":profile.id})),
     )?)?;
     registry::decode_hex::<32>(&challenge.challenge).ok_or("Invalid server challenge")?;
     let proof =
         key.sign(login_message(&profile.server, &profile.id, &challenge.challenge).as_bytes());
     let token: Token = json_response(send(
-        client.post(endpoint(&profile.server, "login")?).json(
+        http.request(Method::POST, "v1/auth/login")?.json(
             &json!({"device":profile.id,"username":profile.username,"password":password,
             "challenge":challenge.challenge,"signature":registry::hex(&proof.to_bytes())}),
         ),
@@ -205,29 +361,33 @@ fn connect(
     invite: Option<Invitation>,
     password: &str,
 ) -> Result<Connection, String> {
-    let client = transport()?;
+    let http = RemoteHttp::new(&profile)?;
     let key = device_key(&profile, invite.is_some())?;
     if let Some(invite) = invite {
-        let response = enroll_device(&client, &profile, invite, password, &key)?;
+        let response = enroll_device(&http, &profile, invite, password, &key)?;
         // An already-used invite can recover from a lost response only with the original device key.
         if !matches!(response, StatusCode::NO_CONTENT | StatusCode::UNAUTHORIZED) {
             return Err(status(response));
         }
     }
-    let token = sign_in(&client, &profile, password, &key)?;
+    let token = sign_in(&http, &profile, password, &key)?;
     let saved = serde_json::to_string(&profile).map_err(|_| "Could not encode saved connection")?;
     keyring(SCOPE, PROFILE, Some(&saved))?;
-    Ok(Connection { profile, token })
+    Ok(Connection {
+        profile,
+        http,
+        token,
+    })
 }
 
 fn enroll_device(
-    client: &Client,
+    http: &RemoteHttp,
     profile: &Profile,
     invite: Invitation,
     password: &str,
     key: &SigningKey,
 ) -> Result<StatusCode, String> {
-    if invite.server != profile.server || invite.id != profile.id {
+    if invite.server != profile.server || invite.id != profile.id || invite.pin != profile.pin {
         return Err("Invitation does not match the selected device and server".into());
     }
     let secret = Zeroizing::new(invite.secret);
@@ -239,7 +399,7 @@ fn enroll_device(
         secret.as_str()
     ));
     let proof = key.sign(message.as_bytes());
-    let response = send(client.post(endpoint(&profile.server, "enroll")?).json(&json!({
+    let response = send(http.request(Method::POST, "v1/auth/enroll")?.json(&json!({
             "username":profile.username,"password":password,"request":{
                 "id":profile.id,"secret":secret.as_str(),"public_key":public,"signature":registry::hex(&proof.to_bytes())
             }
@@ -407,8 +567,9 @@ impl InvoiceForm {
                     description: description.into(),
                     category: row.category.clone(),
                     quantity: row.quantity,
-                    unit_price: price,
+                    unit_price: Some(price),
                     taxable: row.taxable,
+                    ..Default::default()
                 })
             })
             .collect::<Option<Vec<_>>>();
@@ -419,7 +580,7 @@ impl InvoiceForm {
             .zip(lines)
             .filter(|(_, lines)| {
                 !lines.is_empty()
-                    && lines.iter().any(|l| l.unit_price > 0)
+                    && lines.iter().any(|l| l.unit_price.is_some_and(|price| price > 0))
                     && date_valid(&self.date)
                     && (self.estimate
                         || self.due.is_empty()
@@ -439,6 +600,7 @@ impl InvoiceForm {
                     self.due.clone()
                 },
                 lines,
+                ..Default::default()
             });
         if ui
             .add_enabled(
@@ -676,7 +838,7 @@ impl RemoteApp {
         let Some(connection) = &self.connection else {
             return;
         };
-        let server = connection.profile.server.clone();
+        let http = connection.http.clone();
         let token = connection.token.clone();
         let query = if bills {
             &self.bill_search
@@ -688,16 +850,12 @@ impl RemoteApp {
         self.error.clear();
         self.start(ctx, move || {
             let result = (|| {
-                let url = origin(&server)?
-                    .join(if bills {
+                send(
+                    http.request(Method::POST, if bills {
                         "v1/company/bills/search"
                     } else {
                         "v1/company/documents/search"
-                    })
-                    .map_err(|_| "Invalid search endpoint")?;
-                send(
-                    transport()?
-                        .post(url)
+                    })?
                         .bearer_auth(token.as_str())
                         .json(&json!({"query": query})),
                 )
@@ -721,7 +879,7 @@ impl RemoteApp {
         let Some(connection) = &self.connection else {
             return;
         };
-        let server = connection.profile.server.clone();
+        let http = connection.http.clone();
         let token = connection.token.clone();
         self.error.clear();
         self.backup_notice.clear();
@@ -732,9 +890,7 @@ impl RemoteApp {
                 std::fs::File::open(path).and_then(|file| file.take((limit + 1) as u64).read_to_end(&mut image))
                     .map_err(|e| format!("Could not read receipt: {e}"))?;
                 if image.is_empty() || image.len() > limit { return Err("Choose a PNG or JPEG no larger than 8 MiB.".into()); }
-                let url = origin(&server)?.join(&format!("v1/company/bills/{id}/receipts"))
-                    .map_err(|_| "Invalid receipt endpoint")?;
-                let response = send(transport()?.post(url).bearer_auth(token.as_str())
+                let response = send(http.request(Method::POST, &format!("v1/company/bills/{id}/receipts"))?.bearer_auth(token.as_str())
                     .header(reqwest::header::CONTENT_TYPE, "application/octet-stream").body(image))
                     .map_err(|e| format!("{e} Reopen the bill to check whether the receipt was attached."))?;
                 match response.status() {
@@ -756,7 +912,7 @@ impl RemoteApp {
         let Some(connection) = &self.connection else {
             return;
         };
-        let server = connection.profile.server.clone();
+        let http = connection.http.clone();
         let token = connection.token.clone();
         let from = self.report_from.clone();
         let to = self.report_to.clone();
@@ -764,10 +920,8 @@ impl RemoteApp {
         self.error.clear();
         self.start(ctx, move || {
             let response = (|| {
-                let url = origin(&server)?
-                    .join(&format!("v1/company/profit-loss/{from}/{to}"))
-                    .map_err(|_| "Invalid report endpoint")?;
-                send(transport()?.get(url).bearer_auth(token.as_str()))
+                send(http.request(Method::GET, &format!("v1/company/profit-loss/{from}/{to}"))?
+                    .bearer_auth(token.as_str()))
             })();
             match response {
                 Ok(response) if response.status() == StatusCode::UNAUTHORIZED => {
@@ -789,15 +943,12 @@ impl RemoteApp {
         let Some(connection) = &self.connection else {
             return;
         };
-        let server = connection.profile.server.clone();
+        let http = connection.http.clone();
         let token = connection.token.clone();
         self.error.clear();
         self.start(ctx, move || {
             let result = (|| {
-                let url = origin(&server)?
-                    .join(&endpoint)
-                    .map_err(|_| "Invalid download endpoint")?;
-                let response = send(transport()?.get(url).bearer_auth(token.as_str()))?;
+                let response = send(http.request(Method::GET, &endpoint)?.bearer_auth(token.as_str()))?;
                 if response.status() == StatusCode::UNAUTHORIZED {
                     return Ok(None);
                 }
@@ -875,7 +1026,7 @@ impl RemoteApp {
         let Some(connection) = &self.connection else {
             return;
         };
-        let server = connection.profile.server.clone();
+        let http = connection.http.clone();
         let token = connection.token.clone();
         self.detail = None;
         self.bill_detail = None;
@@ -884,13 +1035,10 @@ impl RemoteApp {
         self.error.clear();
         self.start(ctx, move || {
             let response = (|| {
-                let url = origin(&server)?
-                    .join(&format!(
+                send(http.request(Method::GET, &format!(
                         "v1/company/{}/{id}",
                         if bill { "bills" } else { "documents" }
-                    ))
-                    .map_err(|_| "Invalid record endpoint")?;
-                send(transport()?.get(url).bearer_auth(token.as_str()))
+                    ))?.bearer_auth(token.as_str()))
             })();
             match response {
                 Ok(response) if response.status() == StatusCode::UNAUTHORIZED => {
@@ -910,7 +1058,7 @@ impl RemoteApp {
         let Some(connection) = &self.connection else {
             return;
         };
-        let server = connection.profile.server.clone();
+        let http = connection.http.clone();
         let token = connection.token.clone();
         let password = std::mem::take(&mut self.backup_password);
         self.backup_confirm = Zeroizing::new(String::new());
@@ -919,12 +1067,7 @@ impl RemoteApp {
         self.start(ctx, move || {
             let result = (|| {
                 let mut response = send(
-                    transport()?
-                        .post(
-                            origin(&server)?
-                                .join("v1/company/backup")
-                                .map_err(|_| "Invalid backup endpoint")?,
-                        )
+                    http.request(Method::POST, "v1/company/backup")?
                         .bearer_auth(token.as_str())
                         .timeout(Duration::from_secs(180))
                         .json(&json!({"password": password.as_str()})),
@@ -980,7 +1123,7 @@ impl RemoteApp {
         let Some(connection) = &self.connection else {
             return;
         };
-        let server = connection.profile.server.clone();
+        let http = connection.http.clone();
         let token = connection.token.clone();
         self.overview = None;
         self.document_search = None;
@@ -995,12 +1138,7 @@ impl RemoteApp {
         self.start(ctx, move || {
             let response = (|| {
                 send(
-                    transport()?
-                        .get(
-                            origin(&server)?
-                                .join("v1/company/overview")
-                                .map_err(|_| "Invalid company endpoint")?,
-                        )
+                    http.request(Method::GET, "v1/company/overview")?
                         .bearer_auth(token.as_str()),
                 )
             })();
@@ -1042,12 +1180,12 @@ impl RemoteApp {
         let Some(connection) = &self.connection else {
             return;
         };
-        let server = connection.profile.server.clone();
+        let http = connection.http.clone();
         let token = connection.token.clone();
         self.error.clear();
         self.start(ctx, move || {
-            let response = (|| send(transport()?.post(origin(&server)?.join(&endpoint)
-                .map_err(|_| "Invalid payment endpoint")?).bearer_auth(token.as_str()).json(&request)))();
+            let response = (|| send(http.request(Method::POST, &endpoint)?
+                .bearer_auth(token.as_str()).json(&request)))();
             match response {
                 Ok(r) if r.status() == StatusCode::NO_CONTENT => Outcome::Payment(Ok(())),
                 Ok(r) if r.status() == StatusCode::UNAUTHORIZED => Outcome::SessionExpired,
@@ -1066,12 +1204,12 @@ impl RemoteApp {
         let Some(connection) = &self.connection else {
             return;
         };
-        let server = connection.profile.server.clone();
+        let http = connection.http.clone();
         let token = connection.token.clone();
         self.error.clear();
         self.start(ctx, move || {
-            let response = (|| send(transport()?.post(origin(&server)?.join("v1/company/bills")
-                .map_err(|_| "Invalid bill endpoint")?).bearer_auth(token.as_str()).json(&request)))();
+            let response = (|| send(http.request(Method::POST, "v1/company/bills")?
+                .bearer_auth(token.as_str()).json(&request)))();
             match response {
                 Ok(r) if r.status() == StatusCode::NO_CONTENT => Outcome::Bill(Ok(())),
                 Ok(r) if r.status() == StatusCode::UNAUTHORIZED => Outcome::SessionExpired,
@@ -1114,12 +1252,12 @@ impl RemoteApp {
         let Some(connection) = &self.connection else {
             return;
         };
-        let server = connection.profile.server.clone();
+        let http = connection.http.clone();
         let token = connection.token.clone();
         self.error.clear();
         self.start(ctx, move || {
-            let response = (|| send(transport()?.post(origin(&server)?.join(&endpoint)
-                .map_err(|_| "Invalid document endpoint")?).bearer_auth(token.as_str()).json(&request)))();
+            let response = (|| send(http.request(Method::POST, &endpoint)?
+                .bearer_auth(token.as_str()).json(&request)))();
             match response {
                 Ok(r) if r.status() == StatusCode::NO_CONTENT => Outcome::Invoice(Ok((notice, reset_form))),
                 Ok(r) if r.status() == StatusCode::UNAUTHORIZED => Outcome::SessionExpired,
@@ -1309,8 +1447,7 @@ impl RemoteApp {
                     self.start(ctx, move || {
                         Outcome::Disconnected((|| {
                             let response = send(
-                                transport()?
-                                    .delete(endpoint(&connection.profile.server, "session")?)
+                                connection.http.request(Method::DELETE, "v1/auth/session")?
                                     .bearer_auth(connection.token.as_str()),
                             )?;
                             match response.status() {
@@ -1583,15 +1720,15 @@ impl RemoteApp {
                             .default_open(!self.invite.is_empty())
                             .show(ui, |ui| {
                                 ui.add(TextEdit::singleline(&mut *self.invite).password(true)
-                                    .hint_text("Paste a new invitation").desired_width(ui.available_width()));
+                                    .hint_text("Paste a new pairing link").desired_width(ui.available_width()));
                             });
                         if !self.invite.is_empty() && ui.button("Use saved connection instead").clicked() {
                             self.invite = Zeroizing::new(String::new());
                         }
                     } else {
-                        ui.label("Paste the invitation issued by your ShopLedger host.");
+                        ui.label("Paste a pairing link from your ShopLedger host, then sign in.");
                         ui.add(TextEdit::singleline(&mut *self.invite).password(true)
-                            .hint_text("Device invitation").desired_width(ui.available_width()));
+                            .hint_text("Pairing link").desired_width(ui.available_width()));
                     }
                     let parsed = (!self.invite.is_empty()).then(|| Invitation::parse(&self.invite));
                     let server = match parsed.as_ref() {
@@ -1624,6 +1761,7 @@ impl RemoteApp {
                                 server: invite.server.clone(),
                                 id: invite.id.clone(),
                                 username: String::new(),
+                                pin: invite.pin.clone(),
                             },
                             None => self.profile.clone().unwrap(),
                         };
@@ -1938,6 +2076,7 @@ impl RemoteApp {
                                                 fingerprint: fingerprint.clone(), date: detail.date.clone(), index,
                                                 description: description.into(), quantity: row.quantity, price, taxable: row.taxable,
                                                 append_category: append.then(|| row.category.clone()),
+                                                ..Default::default()
                                             });
                                         }
                                     });
@@ -2065,11 +2204,17 @@ pub fn launch() -> eframe::Result<()> {
             ..Default::default()
         },
         Box::new(|cc| {
-            let mut app = RemoteApp::default();
+            let mut app = RemoteApp {
+                username: "owner".into(),
+                ..Default::default()
+            };
             app.start(&cc.egui_ctx, || {
                 Outcome::Loaded(keyring(SCOPE, PROFILE, None).ok().and_then(|data| {
                     let profile: Profile = serde_json::from_str(&data).ok()?;
-                    origin(&profile.server).ok()?;
+                    let url = origin(&profile.server).ok()?;
+                    if let Some(pin) = &profile.pin {
+                        pinned_identity(&url, pin).ok()?;
+                    }
                     registry::checked_id(&profile.id).ok()?;
                     Some(profile)
                 }))
@@ -2090,13 +2235,16 @@ mod tests {
             server: "https://books.example.com/".into(),
             id: "ab".repeat(16),
             username: "owner".into(),
+            pin: None,
         };
         let mut app = RemoteApp {
             connection: Some(Connection {
+                http: RemoteHttp::new(&profile).unwrap(),
                 profile,
                 token: Zeroizing::new(String::new()),
             }),
             overview: Some(CompanyOverview {
+                entry_options: false,
                 mobile_workspaces: false,
                 name: "Sample shop".into(),
                 documents: (1..=50)
@@ -2183,8 +2331,14 @@ mod tests {
             server,
             id,
             username: "owner".into(),
+            pin: None,
         };
-        let rejected = transport().unwrap().get(&profile.server).send().is_err();
+        let rejected = RemoteHttp::new(&profile)
+            .unwrap()
+            .request(Method::GET, "/")
+            .unwrap()
+            .send()
+            .is_err();
         let result = (|| {
             let client = Client::builder()
                 .https_only(true)
@@ -2193,23 +2347,27 @@ mod tests {
                 .timeout(Duration::from_secs(10))
                 .build()
                 .map_err(|e| e.to_string())?;
+            let http = RemoteHttp {
+                client: client.clone(),
+                origin: origin(&profile.server)?,
+            };
             let password = "tls-fixture-password";
-            assert!(sign_in(&client, &profile, password, &key).is_err());
+            assert!(sign_in(&http, &profile, password, &key).is_err());
             assert_eq!(
-                enroll_device(&client, &profile, invitation(), "incorrect-password", &key)?,
+                enroll_device(&http, &profile, invitation(), "incorrect-password", &key)?,
                 StatusCode::UNAUTHORIZED
             );
             assert_eq!(
-                enroll_device(&client, &profile, invitation(), password, &key)?,
+                enroll_device(&http, &profile, invitation(), password, &key)?,
                 StatusCode::NO_CONTENT
             );
             let other_key = SigningKey::from_bytes(&[38; 32]);
             assert_eq!(
-                enroll_device(&client, &profile, invitation(), password, &other_key)?,
+                enroll_device(&http, &profile, invitation(), password, &other_key)?,
                 StatusCode::UNAUTHORIZED
             );
-            assert!(sign_in(&client, &profile, password, &other_key).is_err());
-            let token = sign_in(&client, &profile, password, &key)?;
+            assert!(sign_in(&http, &profile, password, &other_key).is_err());
+            let token = sign_in(&http, &profile, password, &key)?;
             let workspace = |kind: &str, offset| {
                 client.post(origin(&profile.server).unwrap()
                     .join(&format!("v1/company/workspaces/{kind}")).unwrap())
@@ -2323,9 +2481,11 @@ mod tests {
                     description: "HTTPS fixture service".into(),
                     category: "Labour".into(),
                     quantity: 1,
-                    unit_price: 2000,
+                    unit_price: Some(2000),
                     taxable: true,
+                    ..Default::default()
                 }],
+                ..Default::default()
             };
             let invoice_url = origin(&profile.server)?
                 .join("v1/company/invoices")
@@ -2623,6 +2783,9 @@ mod tests {
                 .unwrap();
             assert_eq!(net.selected, money(-1065));
             assert_eq!(net.previous.as_deref(), Some(money(0).as_str()));
+            let report_json = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+            assert_eq!(report_json["monthly"][0]["month"], "2001-01");
+            assert_eq!(report_json["monthly"][0]["net"], -1065);
             let receipts_url = origin(&profile.server)?
                 .join(&format!("v1/company/bills/{}/receipts", posted.id))
                 .unwrap();
@@ -2821,9 +2984,11 @@ mod tests {
                     description: "Fixture new customer service".into(),
                     category: "Labour".into(),
                     quantity: 1,
-                    unit_price: 2000,
+                    unit_price: Some(2000),
                     taxable: true,
+                    ..Default::default()
                 }],
+                ..Default::default()
             };
             assert_eq!(
                 send(
@@ -2862,6 +3027,7 @@ mod tests {
                 quantity: 2,
                 price: 2300,
                 taxable: false,
+                ..Default::default()
             };
             let edit_url = format!("{draft_url}/draft-line");
             assert_eq!(
@@ -2921,6 +3087,7 @@ mod tests {
                 price: 1500,
                 taxable: true,
                 append_category: Some("Parts".into()),
+                ..Default::default()
             };
             assert_eq!(
                 send(authenticated(&edit_url).json(&add))?.status(),
@@ -2999,12 +3166,12 @@ mod tests {
                 (&draft.number, vehicle.customer, "Posted")
             );
             registry::revoke(&directory.path().join("private"), &profile.id)?;
-            let session_url = endpoint(&profile.server, "session")?;
+            let session_url = origin(&profile.server)?.join("v1/auth/session").unwrap();
             assert_eq!(
                 send(client.get(session_url).bearer_auth(token.as_str()))?.status(),
                 StatusCode::UNAUTHORIZED
             );
-            assert!(sign_in(&client, &profile, password, &key).is_err());
+            assert!(sign_in(&http, &profile, password, &key).is_err());
             Ok::<_, String>(refreshed)
         })();
         let _ = stop.send(());
@@ -3033,8 +3200,13 @@ mod tests {
         let mut invite = json!({"version":1,"server":"https://books.example.com:8443/",
             "id":"ab".repeat(16),"secret":"01".repeat(32)});
         let parsed = Invitation::parse(&invite.to_string()).unwrap();
+        assert!(parsed.pin.is_none());
         assert_eq!(
-            endpoint(&parsed.server, "login").unwrap().as_str(),
+            origin(&parsed.server)
+                .unwrap()
+                .join("v1/auth/login")
+                .unwrap()
+                .as_str(),
             "https://books.example.com:8443/v1/auth/login"
         );
         for server in [
@@ -3046,10 +3218,148 @@ mod tests {
             invite["server"] = json!(server);
             assert!(Invitation::parse(&invite.to_string()).is_err());
         }
-        assert!(transport()
-            .unwrap()
-            .get("http://127.0.0.1/")
-            .send()
-            .is_err());
+        let legacy: Profile = serde_json::from_value(json!({
+            "server":parsed.server,"id":parsed.id,"username":"owner"
+        })).unwrap();
+        assert!(legacy.pin.is_none());
+        let http = RemoteHttp::new(&legacy).unwrap();
+        assert!(http.request(Method::GET, "http://127.0.0.1/").is_err());
+        assert!(http.request(Method::GET, "https://books.example.com:8444/").is_err());
+        assert!(http.request(Method::GET, "//other.example.com:8443/").is_err());
+    }
+
+    #[test]
+    fn pinned_links_require_a_canonical_ip_origin_and_full_pin() {
+        let id = "ab".repeat(16);
+        let secret = "cd".repeat(32);
+        let pin = "12".repeat(32);
+        for marker in ["lan", "direct"] {
+            for server in ["https://127.0.0.1:8443/", "https://[::1]:8443/"] {
+                let link = format!("{server}#shopledger-{marker}-v1-{id}{secret}-{pin}");
+                let invite = Invitation::parse(&link).unwrap();
+                assert_eq!(invite.server, server);
+                assert_eq!(invite.id, id);
+                assert_eq!(invite.secret, secret);
+                assert_eq!(invite.pin.as_deref(), Some(pin.as_str()));
+                let profile = Profile {
+                    server: invite.server,
+                    id: invite.id,
+                    username: "owner".into(),
+                    pin: invite.pin,
+                };
+                let saved = serde_json::to_string(&profile).unwrap();
+                let loaded: Profile = serde_json::from_str(&saved).unwrap();
+                assert_eq!(loaded.pin, profile.pin);
+            }
+        }
+        for server in [
+            "https://localhost:8443/",
+            "https://127.1:8443/",
+            "https://127.0.0.1:8443",
+            "https://127.0.0.1:8443/?q=1",
+            "https://user@127.0.0.1:8443/",
+            "http://127.0.0.1:8443/",
+        ] {
+            assert!(Invitation::parse(&format!("{server}#shopledger-direct-v1-{id}{secret}-{pin}")).is_err());
+        }
+        for invalid_pin in ["", &pin[..63], &"AB".repeat(32), &format!("{pin}-extra")] {
+            assert!(Invitation::parse(&format!("https://127.0.0.1:8443/#shopledger-lan-v1-{id}{secret}-{invalid_pin}")).is_err());
+        }
+        let trusted = Invitation::parse(&format!("https://books.example.com/#shopledger-v1-{id}{secret}")).unwrap();
+        assert!(trusted.pin.is_none());
+    }
+
+    #[test]
+    fn pinned_https_checks_leaf_pin_ip_and_expiry_before_sending_credentials() {
+        use axum::{http::HeaderMap, routing::post, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        for (san, expired) in [
+            ("127.0.0.1", false),
+            ("127.0.0.2", false),
+            ("127.0.0.1", true),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let server = format!("https://{}/", listener.local_addr().unwrap());
+            let mut params = rcgen::CertificateParams::new(vec![san.into()]).unwrap();
+            if expired {
+                params.not_after = rcgen::date_time_ymd(2020, 1, 1);
+            }
+            let key = rcgen::KeyPair::generate().unwrap();
+            let cert = params.self_signed(&key).unwrap();
+            let profile = Profile {
+                server,
+                id: "ab".repeat(16),
+                username: "owner".into(),
+                pin: Some(registry::hex(&Sha256::digest(cert.der().as_ref()))),
+            };
+            let chain_path = directory.path().join("chain.pem");
+            let key_path = directory.path().join("key.pem");
+            std::fs::write(&chain_path, cert.pem()).unwrap();
+            std::fs::write(&key_path, key.serialize_pem()).unwrap();
+            let tls = crate::remote_host::load_tls(&chain_path, &key_path).unwrap();
+            let received = Arc::new(AtomicUsize::new(0));
+            let received_by_server = received.clone();
+            let router = Router::new()
+                .route(
+                    "/receive",
+                    post(move |headers: HeaderMap, body: String| async move {
+                        received_by_server.fetch_add(1, Ordering::Relaxed);
+                        if headers.get("authorization").is_some_and(|h| h == "Bearer test-token")
+                            && body == "test-password"
+                        {
+                            StatusCode::NO_CONTENT
+                        } else {
+                            StatusCode::BAD_REQUEST
+                        }
+                    }),
+                )
+                .route(
+                    "/redirect",
+                    post(|| async { axum::response::Redirect::temporary("/receive") }),
+                );
+            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let worker = std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async move {
+                        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                        tokio::select! {
+                            _ = stopped => {},
+                            result = crate::remote_host::serve_https(listener, router, tls) => result.unwrap(),
+                        }
+                    })
+            });
+            let request = |http: &RemoteHttp, path| {
+                send(
+                    http.request(Method::POST, path)
+                        .unwrap()
+                        .bearer_auth("test-token")
+                        .body("test-password"),
+                )
+                .map(|response| response.status())
+            };
+            let valid = san == "127.0.0.1" && !expired;
+            let mut other_pin = profile.clone();
+            other_pin.pin = Some("00".repeat(32));
+            let bad_pin = request(&RemoteHttp::new(&other_pin).unwrap(), "/receive");
+            let http = RemoteHttp::new(&profile).unwrap();
+            let matching_pin = request(&http, "/receive");
+            let redirect = valid.then(|| request(&http, "/redirect"));
+            stop.send(()).unwrap();
+            worker.join().unwrap();
+            assert!(bad_pin.is_err());
+            if valid {
+                assert_eq!(matching_pin.unwrap(), StatusCode::NO_CONTENT);
+                assert_eq!(redirect.unwrap().unwrap(), StatusCode::TEMPORARY_REDIRECT);
+            } else {
+                assert!(matching_pin.is_err(), "accepted certificate with SAN {san}, expired={expired}");
+            }
+            assert_eq!(received.load(Ordering::Relaxed), usize::from(valid));
+        }
     }
 }

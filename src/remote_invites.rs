@@ -1,11 +1,11 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, DirBuilder, OpenOptions},
     io::{Read, Write},
     path::Path,
-    process::{Command, Stdio},
 };
 use subtle::ConstantTimeEq;
 use url::Url;
@@ -200,20 +200,15 @@ pub(crate) fn issue(
         );
     }
 
-    let random = Command::new("openssl")
-        .args(["rand", "48"])
-        .output()
-        .map_err(|e| format!("Could not start OpenSSL: {e}"))?;
-    if !random.status.success() || random.stdout.len() != 48 {
-        return Err("OpenSSL could not generate an invitation".into());
-    }
-    let id = hex(&random.stdout[..16]);
-    let secret = &random.stdout[16..];
+    let mut random = zeroize::Zeroizing::new([0_u8; 48]);
+    getrandom::fill(random.as_mut()).map_err(|e| format!("Could not generate an invitation: {e}"))?;
+    let id = hex(&random[..16]);
+    let secret = &random[16..];
     let expires_at = now + LIFETIME;
     let pending = PendingInvitation {
         server: server.to_string(),
         device: device.into(),
-        secret_hash: sha256(secret)?,
+        secret_hash: sha256(secret),
         expires_at,
     };
     let payload = serde_json::to_string(&Invitation {
@@ -247,13 +242,11 @@ pub(crate) fn issue(
     Ok((id, payload, expires_at))
 }
 
-pub(crate) fn pairing_link(invitation: &str, pin: Option<&str>) -> Result<String, String> {
+pub(crate) fn direct_pairing_link(invitation: &str, pin: &str, outside: bool) -> Result<String, String> {
     let invite: Invitation<'_> = serde_json::from_str(invitation)
         .map_err(|_| "Could not format pairing link")?;
-    Ok(match pin {
-        Some(pin) => format!("{}#shopledger-lan-v1-{}{}-{pin}", invite.server, invite.id, invite.secret),
-        None => format!("{}#shopledger-v1-{}{}", invite.server, invite.id, invite.secret),
-    })
+    let mode = if outside { "direct" } else { "lan" };
+    Ok(format!("{}#shopledger-{mode}-v1-{}{}-{pin}", invite.server, invite.id, invite.secret))
 }
 
 pub(crate) fn cancel(state: &Path, id: &str) -> Result<(), String> {
@@ -327,7 +320,7 @@ pub(crate) fn enroll_if(
     let public = decode_hex::<32>(&request.public_key).ok_or(invalid)?;
     let key = VerifyingKey::from_bytes(&public).map_err(|_| invalid)?;
     let signature = Signature::from_bytes(&decode_hex::<64>(&request.signature).ok_or(invalid)?);
-    let hash = sha256(&secret)?;
+    let hash = sha256(&secret);
     private_directory(state, false)?;
     let _lock = registry_lock(state)?;
     if !authorized() {
@@ -422,21 +415,8 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn sha256(secret: &[u8]) -> Result<String, String> {
-    let mut child = Command::new("openssl")
-        .args(["dgst", "-sha256", "-binary"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Could not start OpenSSL: {e}"))?;
-    let written = child.stdin.take().unwrap().write_all(secret);
-    let result = child
-        .wait_with_output()
-        .map_err(|e| format!("Could not hash invitation: {e}"))?;
-    if written.is_err() || !result.status.success() || result.stdout.len() != 32 {
-        return Err("OpenSSL could not hash the invitation".into());
-    }
-    Ok(hex(&result.stdout))
+fn sha256(secret: &[u8]) -> String {
+    hex(&Sha256::digest(secret))
 }
 
 #[cfg(test)]
@@ -466,7 +446,7 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&secret[i..i + 2], 16).unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(record.secret_hash, sha256(&bytes).unwrap());
+        assert_eq!(record.secret_hash, sha256(&bytes));
         assert_eq!(record.expires_at, now + LIFETIME);
         assert_eq!(record.expires_at, expires);
         assert_eq!(record.device, "Home Laptop");

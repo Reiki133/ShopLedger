@@ -2615,7 +2615,26 @@ impl ShopApp {
         if self.settings_tab == 0 {
             self.settings(ui);
         } else if self.settings_tab == 2 {
-            self.desktop_host.show(ui, self.store.as_ref());
+            let archived = self.work.companies.current().is_some_and(|company| company.archived);
+            self.desktop_host.show(ui, self.store.as_ref(), archived);
+            if self.dialog.is_empty() && self.store.is_some() && ui.button("Reload saved company records").clicked() {
+                let result = Store::open(self.store.as_ref().unwrap().path.clone()).and_then(|store| {
+                    let mut data = store.load()?.ok_or("No saved company records found")?;
+                    data.normalize();
+                    Ok((store, data))
+                });
+                match result {
+                    Ok((store, data)) => {
+                        self.settings = data.settings.clone();
+                        self.d = data;
+                        self.store = Some(store);
+                        self.invalidate_record_search();
+                        self.notice = "Loaded the latest saved records".into();
+                        self.error.clear();
+                    }
+                    Err(error) => self.error = error,
+                }
+            }
             ui.add_space(12.);
             card().show(ui, |ui| {
                 ui.heading("Connect to another host");

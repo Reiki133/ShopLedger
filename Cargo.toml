@@ -27,7 +27,8 @@ receipt_image = { package = "image", version = "0.24.9", default-features = fals
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
+rcgen = "0.14"
+qrcode = { version = "0.15", default-features = false, features = ["image"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
-rcgen = "0.14"

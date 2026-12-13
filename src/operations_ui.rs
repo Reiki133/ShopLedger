@@ -804,6 +804,9 @@ impl ShopApp {
                                     .iter_mut()
                                     .find(|x| x.id == c.id)
                                 {
+                                    if !c.archived && c.id == self.work.companies.active {
+                                        self.desktop_host = Default::default();
+                                    }
                                     old.archived = !c.archived;
                                 }
                                 if let Err(e) = self.work.companies.save() {

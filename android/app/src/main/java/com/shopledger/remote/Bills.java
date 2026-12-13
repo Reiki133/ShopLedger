@@ -1,9 +1,13 @@
 package com.shopledger.remote;
 
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Spinner;
+import android.widget.TextView;
+import android.graphics.Typeface;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -46,8 +50,14 @@ final class Bills {
     }
 
     Bills(MainActivity activity, Runnable linkedBack) {
-        a = activity;
+        this.a = activity;
         this.linkedBack = linkedBack;
+    }
+
+    void newBill() {
+        JSONObject options = a.overview.optJSONObject("bill_options");
+        if (options == null) throw new IllegalArgumentException("Bill entry is disabled on the host.");
+        new BillForm(options).show();
     }
 
     void show() {
@@ -57,42 +67,53 @@ final class Bills {
     }
 
     private void showList() {
+        a.setNavTab(2);
         a.screen("Supplier bills", a::home);
-        if (a.overview == null) {
+        if (a.overview == null || !a.overview.has("name")) {
             a.text("Load the company to view supplier bills.");
             a.button("Load company", this::refreshList);
             return;
         }
 
-        EditText search = a.field("Supplier, bill number, or memo", query);
-        a.button("Search all bills", () -> search(requiredText(search, "Search")));
-        if (results != null) a.button("Show recent", this::show);
-        a.button("Refresh", this::refreshList);
-        JSONObject options = a.overview.optJSONObject("bill_options");
-        if (options != null) {
-            a.button("New supplier bill", () -> new BillForm(options).show());
-        }
-
-        if (results == null) {
-            a.heading("Recent purchases and bills");
-            a.text("Up to 50 most recently recorded purchases and bills.");
-        } else {
-            a.heading("Search results for: " + query);
-            if (results.optBoolean("has_more")) {
-                a.text("Showing the 50 most recently recorded matches. Narrow your search to find older matches.");
+        List<JSONObject> bills = rows(results != null ? results : a.overview, "bills");
+        long openBalance = 0;
+        long shownTotal = 0;
+        int openCount = 0;
+        for (JSONObject bill : bills) {
+            shownTotal += bill.optLong("total");
+            if (!bill.optBoolean("voided") && bill.optLong("balance") > 0) {
+                openBalance += bill.optLong("balance");
+                openCount++;
             }
         }
-        List<JSONObject> bills = rows(results != null ? results : a.overview, "bills");
+        a.summaryPair("Open balance", money(openBalance), openCount + " open bill(s)",
+                "Shown here", money(shownTotal), bills.size() + " bill(s)");
+
+        EditText search = a.field("Supplier, bill number, or memo", query);
+        a.button("Search all bills", () -> search(requiredText(search, "Search")));
+        if (results != null) a.smallButton("Show recent", this::show);
+        a.smallButton("Refresh", this::refreshList);
+        JSONObject options = a.overview.optJSONObject("bill_options");
+        if (options != null) a.button("+ New bill", this::newBill);
+        else a.text("Read only. Enable phone entry on the server to post bills.");
+
+        a.heading(results == null ? "Recent purchases and bills" : "Search results for: " + query);
+        if (results == null) {
+            a.text("Up to 50 most recently recorded purchases and bills.");
+        } else if (results.optBoolean("has_more")) {
+            a.text("Showing the 50 most recently recorded matches. Narrow your search to find older matches.");
+        }
         if (bills.isEmpty()) a.text("No matching supplier bills.");
         for (JSONObject bill : bills) {
-            String title = bill.optString("number") + " | " + bill.optString("supplier");
             long id = bill.optLong("id");
-            if (id > 0) a.button(title, () -> openBill(ROOT + "/" + id));
-            else a.heading(title);
-            if (!bill.optString("memo").isEmpty()) a.text(bill.optString("memo"));
-            a.text(dates(bill));
-            a.text(status(bill) + " | Total: " + money(bill.optLong("total"))
-                    + " | Balance: " + money(bill.optLong("balance")));
+            String title = bill.optString("number") + " | " + bill.optString("supplier");
+            StringBuilder detail = new StringBuilder(dates(bill));
+            if (!bill.optString("memo").isEmpty()) detail.append("\n").append(bill.optString("memo"));
+            detail.append("\n").append(status(bill)).append(" | Total: ").append(money(bill.optLong("total")))
+                    .append(" | Balance: ").append(money(bill.optLong("balance")));
+            Runnable tap = null;
+            if (id > 0) tap = () -> openBill(ROOT + "/" + id);
+            a.row(title, detail.toString(), tap);
         }
     }
 
@@ -135,29 +156,33 @@ final class Bills {
             a.message("The server did not return a bill summary.");
             return;
         }
+        a.setNavTab(2);
         a.screen(bill.optString("number", "Supplier bill"), this::backToList);
+        a.summaryPair("Total", money(bill.optLong("total")), status(bill),
+                "Balance", money(bill.optLong("balance")), bill.optString("supplier"));
         a.heading(bill.optString("supplier"));
         a.text(dates(bill));
-        a.text(status(bill));
         if (!bill.optString("memo").isEmpty()) a.text(bill.optString("memo"));
-        a.button("Reload bill", () -> openBill(path));
+        a.smallButton("Reload bill", () -> openBill(path));
 
-        a.heading("Purchase lines");
         List<JSONObject> lines = rows(detail, "lines");
-        if (lines.isEmpty()) a.text("No separate purchase lines were recorded.");
+        LinearLayout linesContent = a.collapsible("Purchase lines (" + lines.size() + ")", true);
+        if (lines.isEmpty()) a.textIn(linesContent, "No separate purchase lines were recorded.");
         for (JSONObject line : lines) {
-            a.heading(line.optString("description"));
-            a.text(line.optString("account") + " | Before tax: " + money(line.optLong("net"))
-                    + " | HST: " + money(line.optLong("hst"))
-                    + " | " + line.optInt("claimable") + "% claimable");
+            a.rowIn(linesContent, line.optString("description"),
+                    line.optString("account") + " | Before tax: " + money(line.optLong("net"))
+                            + " | HST: " + money(line.optLong("hst"))
+                            + " | " + line.optInt("claimable") + "% claimable", null);
         }
         if (detail.optInt("remaining_lines") > 0) {
-            a.text(detail.optInt("remaining_lines") + " more lines not shown.");
+            a.textIn(linesContent, detail.optInt("remaining_lines") + " more lines not shown.");
         }
-        a.heading("Totals");
-        a.text("Before tax: " + money(detail.optLong("net")) + " | HST: " + money(detail.optLong("hst")));
-        a.text("Total: " + money(bill.optLong("total")));
-        a.text("Outstanding balance: " + money(bill.optLong("balance")));
+
+        LinearLayout totalsContent = a.collapsible("Totals", true);
+        a.rowIn(totalsContent, "Before tax", money(detail.optLong("net")), null);
+        a.rowIn(totalsContent, "HST", money(detail.optLong("hst")), null);
+        a.rowIn(totalsContent, "Total", money(bill.optLong("total")), null);
+        a.rowIn(totalsContent, "Outstanding balance", money(bill.optLong("balance")), null);
 
         a.heading("Supplier payments");
         a.text("Payments recorded: " + detail.optInt("payment_count"));
@@ -166,9 +191,9 @@ final class Bills {
             a.button("Record supplier payment", () -> paymentForm(path, detail, bill, account));
         }
 
-        a.heading("Receipts");
         int attached = detail.optInt("receipt_count");
-        a.text("Receipts attached: " + attached);
+        LinearLayout receiptsContent = a.collapsible("Receipts (" + attached + ")", attached > 0
+                || detail.optBoolean("can_attach_receipt"));
         String receiptsPath = path + "/receipts";
         int listed = 0;
         for (JSONObject receipt : rows(detail, "receipts")) {
@@ -179,28 +204,28 @@ final class Bills {
             }
             String mime = name.toLowerCase(Locale.ROOT).endsWith(".png") ? "image/png" : "image/jpeg";
             String label = receipt.optString("label");
-            a.button("Save receipt " + (++listed) + ": " + (label.isEmpty() ? name : label),
+            a.rowIn(receiptsContent, "Save receipt " + (++listed) + ": " + (label.isEmpty() ? name : label), name,
                     () -> a.download(receiptsPath + "/" + name, name, mime, RECEIPT_DOWNLOAD_LIMIT));
         }
-        if (attached > listed) a.text("Not all attachments are available to download remotely.");
+        if (attached > listed) a.textIn(receiptsContent, "Not all attachments are available to download remotely.");
         if (detail.optBoolean("can_attach_receipt") && !bill.optBoolean("voided")) {
             LinearLayout screen = a.body;
-            a.text("Choose a PNG or JPEG up to 8 MiB and 4096 pixels per side.");
-            a.button("Attach receipt", () -> a.uploadReceipt(receiptsPath, () -> {
+            a.textIn(receiptsContent, "Choose a PNG or JPEG up to 8 MiB and 4096 pixels per side.");
+            a.buttonIn(receiptsContent, "Attach receipt", () -> a.uploadReceipt(receiptsPath, () -> {
                 if (a.body == screen) openBill(path);
             }));
         }
     }
 
     private void paymentForm(String path, JSONObject detail, JSONObject bill, String account) {
+        a.setNavTab(2);
         a.screen("Record supplier payment", () -> showDetail(path, detail));
         LinearLayout screen = a.body;
         long balance = bill.optLong("balance");
         a.heading(bill.optString("number") + " | " + bill.optString("supplier"));
-        a.text("Outstanding balance: " + money(balance));
-        a.text("Payment account: " + account);
-        EditText amount = decimal("Amount", "");
-        EditText paidOn = a.field("Payment date (YYYY-MM-DD)", date());
+        a.summaryCard("Outstanding balance", money(balance), "Payment account: " + account);
+        EditText amount = a.moneyField("Amount", "");
+        EditText paidOn = a.dateField("Payment date", date());
         a.button("Post payment", () -> {
             long value = cents(amount);
             if (value < 1 || value > balance) {
@@ -232,8 +257,11 @@ final class Bills {
         private final List<LineForm> lines = new ArrayList<>();
         private List<Object> initialForm;
         private String supplier = "";
+        private String selectedSupplier = "";
+        private int supplierDefaultAccount;
         private String billDate = date();
         private String dueDate = "";
+        private LinearLayout summaryBox;
 
         BillForm(JSONObject options) {
             expectedNext = options.optLong("next");
@@ -247,39 +275,61 @@ final class Bills {
         }
 
         void show() {
+            a.setNavTab(2);
             a.screen("New supplier bill", Bills.this::backToList);
             if (accounts.size() == 1) {
                 a.text("No active expense accounts are available.");
                 return;
             }
             LinearLayout screen = a.body;
-            EditText supplierInput = a.field("Supplier", supplier);
-            EditText dateInput = a.field("Bill date (YYYY-MM-DD)", billDate);
-            EditText dueInput = a.field("Due date (optional; blank uses supplier terms)", dueDate);
+            var supplierCard = a.cardContainer();
+            screen.addView(supplierCard);
+            EditText supplierInput = a.fieldIn(supplierCard, "Supplier", supplier);
+            if (a.overview.optBoolean("entry_options")) {
+                a.smallButtonIn(supplierCard, "Find saved supplier", () -> findSupplier(supplierInput));
+            }
+            EditText dateInput = a.dateField("Bill date", billDate);
+            EditText dueInput = a.dateField("Due date (optional; blank uses supplier terms)", dueDate);
             Runnable retain = () -> {
                 supplier = input(supplierInput);
                 billDate = input(dateInput);
                 dueDate = input(dueInput);
                 for (LineForm line : lines) line.retain();
             };
+            LinearLayout linesBox = new LinearLayout(a);
+            linesBox.setOrientation(LinearLayout.VERTICAL);
+            screen.addView(linesBox);
             for (int i = 0; i < lines.size(); i++) {
                 LineForm line = lines.get(i);
-                line.show(i + 1, accounts);
-                if (lines.size() > 1) {
-                    a.button("Remove line " + (i + 1), () -> {
-                        retain.run();
-                        lines.remove(line);
-                        show();
-                    });
-                }
-            }
-            if (lines.size() < MAX_LINES) {
-                a.button("Add bill line", () -> {
+                line.showIn(linesBox, i + 1, accounts, lines.size() == 1 ? null : () -> {
                     retain.run();
-                    lines.add(new LineForm());
+                    lines.remove(line);
                     show();
                 });
             }
+            a.text(lines.size() + " of " + MAX_LINES + " lines");
+            if (lines.size() < MAX_LINES) {
+                a.button("Add line", () -> {
+                    retain.run();
+                    LineForm line = new LineForm();
+                    if (supplier.equals(selectedSupplier)) line.account = supplierDefaultAccount;
+                    lines.add(line);
+                    show();
+                });
+            }
+            summaryBox = new LinearLayout(a);
+            summaryBox.setOrientation(LinearLayout.VERTICAL);
+            screen.addView(summaryBox);
+            TextWatcher watcher = new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence text, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable text) { refreshSummary(); }
+            };
+            for (LineForm line : lines) {
+                line.netInput.addTextChangedListener(watcher);
+                line.hstInput.addTextChangedListener(watcher);
+            }
+            refreshSummary();
 
             a.button("Post unpaid bill", () -> {
                 String vendor = requiredText(supplierInput, "Supplier");
@@ -310,11 +360,66 @@ final class Bills {
                             listNeedsRefresh = true;
                             if (a.body != screen) return;
                             a.message("Supplier bill posted.");
-                             backToList();
-                         }));
+                            backToList();
+                        }));
             });
             if (initialForm == null) initialForm = a.formValues();
             a.protectForm(initialForm);
+        }
+
+        private void findSupplier(EditText supplierInput) {
+            EditText search = new EditText(a);
+            search.setSingleLine(true);
+            search.setHint("Supplier name");
+            search.setText(input(supplierInput));
+            search.setSelectAllOnFocus(true);
+            new android.app.AlertDialog.Builder(a).setTitle("Find saved supplier").setView(search)
+                    .setNegativeButton("Cancel", null).setPositiveButton("Search", (dialog, which) -> a.action(() -> {
+                        String term = input(search);
+                        if (term.getBytes(StandardCharsets.UTF_8).length > 160) {
+                            throw new IllegalArgumentException("Use a shorter supplier search.");
+                        }
+                        a.post("/v1/company/entry-options", obj("kind", "suppliers", "query", term), result -> {
+                            List<JSONObject> suppliers = rows(result, "rows");
+                            if (suppliers.isEmpty()) {
+                                a.message("No matching suppliers. Try another name or enter one manually.");
+                                return;
+                            }
+                            String[] labels = suppliers.stream().map(supplier -> {
+                                String category = supplier.optString("category");
+                                int days = supplier.optInt("net_days", -1);
+                                String terms = days < 0 ? "" : days == 0 ? "Due on receipt" : "Net " + days;
+                                String details = category.isEmpty() ? terms : terms.isEmpty() ? category : category + " | " + terms;
+                                return supplier.optString("name") + (details.isEmpty() ? "" : "\n" + details);
+                            }).toArray(String[]::new);
+                            new android.app.AlertDialog.Builder(a).setTitle("Choose supplier")
+                                    .setItems(labels, (picker, index) -> {
+                                        JSONObject selected = suppliers.get(index);
+                                        selectedSupplier = selected.optString("name");
+                                        supplierInput.setText(selectedSupplier);
+                                        int account = accounts.indexOf(selected.optString("category"));
+                                        supplierDefaultAccount = Math.max(0, account);
+                                        if (account > 0) for (LineForm line : lines) {
+                                            if (line.accountInput.getSelectedItemPosition() == 0) {
+                                                line.accountInput.setSelection(account);
+                                            }
+                                        }
+                                    }).setNegativeButton("Cancel", null).show();
+                        });
+                    })).show();
+        }
+
+        private void refreshSummary() {
+            if (summaryBox == null) return;
+            summaryBox.removeAllViews();
+            long net = 0;
+            long hst = 0;
+            for (LineForm line : lines) {
+                net += lenientCents(line.netInput);
+                hst += lenientCents(line.hstInput);
+            }
+            a.summaryCardIn(summaryBox, "Bill total", money(net + hst),
+                    "Before tax " + money(net) + " | HST " + money(hst));
         }
     }
 
@@ -327,14 +432,26 @@ final class Bills {
         private EditText descriptionInput, netInput, hstInput, claimableInput;
         private Spinner accountInput;
 
-        void show(int number, List<String> accounts) {
-            a.heading("Line " + number);
-            descriptionInput = a.field("Description", description);
-            accountInput = a.choices("Expense account", accounts);
+        void showIn(LinearLayout parent, int number, List<String> accounts, Runnable remove) {
+            LinearLayout card = a.cardContainer();
+            LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
+            cardParams.setMargins(0, a.dp(6), 0, a.dp(10));
+            parent.addView(card, cardParams);
+            TextView title = new TextView(a);
+            title.setText("Line " + number);
+            title.setTextSize(15);
+            title.setTypeface(null, Typeface.BOLD);
+            LinearLayout header = new LinearLayout(a);
+            header.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+            if (remove != null) a.smallButtonIn(header, "Remove line " + number, remove);
+            card.addView(header);
+            descriptionInput = a.fieldIn(card, "Description", description);
+            accountInput = a.choicesIn(card, "Expense account", accounts);
             accountInput.setSelection(Math.max(0, account));
-            netInput = decimal("Before tax", net);
-            hstInput = decimal("HST (optional; blank means zero)", hst);
-            claimableInput = a.field("HST claimable (%)", claimable);
+            netInput = a.moneyFieldIn(card, "Before tax", net);
+            hstInput = a.moneyFieldIn(card, "HST (optional; blank means zero)", hst);
+            claimableInput = a.fieldIn(card, "HST claimable (%)", claimable);
             claimableInput.setRawInputType(InputType.TYPE_CLASS_NUMBER);
         }
 
@@ -370,10 +487,13 @@ final class Bills {
         }
     }
 
-    private EditText decimal(String label, String initial) {
-        EditText field = a.field(label, initial);
-        field.setRawInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        return field;
+    private static long lenientCents(EditText field) {
+        if (field == null || input(field).isEmpty()) return 0;
+        try {
+            return cents(field);
+        } catch (IllegalArgumentException error) {
+            return 0;
+        }
     }
 
     private static String input(EditText field) {
