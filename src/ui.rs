@@ -3395,7 +3395,7 @@ impl ShopApp {
             rows.extend(events.iter().rev().map(|e| vec![i.number.clone(), e.time.clone(), e.action.clone(), e.reason.clone(), decimal(e.snapshot.total())]));
             rows
         });
-        for event in events.iter().rev() {
+        for (index, event) in events.iter().enumerate().rev() {
             card().inner_margin(12).show(ui, |ui| {
                 ui.label(RichText::new(&event.action).strong());
                 muted(ui, &event.time);
@@ -3408,6 +3408,7 @@ impl ShopApp {
                     muted(ui, &format!("Credit memo {} · replacement {}", correction.credit_memo, correction.replacement));
                 }
                 CollapsingHeader::new(format!("Saved version · {}", money(event.snapshot.total())))
+                    .id_salt(("invoice_activity_version", i.id, index))
                     .show(ui, |ui| {
                         ui.label(format!("{} · {}", event.customer_name, event.vehicle_name));
                         ui.label(format!(
@@ -5416,6 +5417,40 @@ mod tests {
         app.work.companies.appearance = runtime::Appearance::default();
         apply_appearance(&ctx, &app.work.companies.appearance);
     }
+    #[test]
+    fn invoice_activity_expands_identical_totals_independently() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        let invoice = app.d.invoices[0].clone();
+        app.d.ops.invoice_events = ["Older snapshot", "Newer snapshot"].into_iter().map(|name| {
+            InvoiceEvent {
+                invoice: invoice.id,
+                time: "2026-12-12 13:55:17".into(),
+                action: "Deposit applied".into(),
+                reason: String::new(),
+                correction: None,
+                customer_name: name.into(),
+                vehicle_name: "Test vehicle".into(),
+                snapshot: invoice.clone(),
+            }
+        }).collect();
+        let mut frame = |events| ctx.run(RawInput {
+            events,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 1200.))),
+            ..Default::default()
+        }, |ctx| {
+            CentralPanel::default().show(ctx, |ui| app.invoice_activity_tab(ui, &invoice));
+        });
+        let label = format!("Saved version · {}", money(invoice.total()));
+        click_catalog_button(&mut frame, &label);
+        let output = frame(vec![]);
+        let has = |label: &str| output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, Shape::Text(text) if text.galley.job.text.contains(label))
+        });
+        assert!(has("Newer snapshot"));
+        assert!(!has("Older snapshot"));
+    }
+
     fn click_catalog_button(frame: &mut impl FnMut(Vec<Event>) -> FullOutput, label: &str) {
         frame(vec![]);
         let out = frame(vec![]);
