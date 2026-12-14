@@ -347,6 +347,8 @@ pub(crate) struct WageRecord {
     pub gross: i64,
     #[serde(default)]
     pub bonus: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amounts: Option<[i64; 9]>,
     pub net: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
@@ -354,8 +356,32 @@ pub(crate) struct WageRecord {
     pub payment: Option<String>,
 }
 
+#[derive(Default)]
+pub(crate) struct WageSummary<'a> {
+    pub totals: [i64; 5],
+    pub employees: BTreeMap<&'a str, EmployeeWageSummary<'a>>,
+}
+
+#[derive(Default)]
+pub(crate) struct EmployeeWageSummary<'a> {
+    pub totals: [i64; 5],
+    pub periods: BTreeMap<(&'a str, &'a str, Option<&'a str>), [i64; 5]>,
+}
+
 pub(crate) const WAGE_LIABILITIES: [&str; 5] = ["Wages payable", "Payroll income tax payable", "CPP payable", "EI payable", "Other payroll deductions payable"];
 pub(crate) const WAGE_EXPENSES: [&str; 2] = ["Wages and salaries", "Employer payroll contributions"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum JournalPayment {
+    Customer(u64),
+    Supplier(u64),
+}
+
+enum ReversalSource {
+    Journal,
+    Payment(JournalPayment),
+    PayrollPayment(String),
+}
 
 impl EmployeeProfile {
     pub(crate) fn validate(&self) -> Result<(), String> {
@@ -393,6 +419,11 @@ pub struct Operations {
     pub employee_profiles: BTreeMap<String, EmployeeProfile>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) wages: Vec<WageRecord>,
+    wages_cogs_migrated: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) journal_payments: BTreeMap<usize, JournalPayment>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) journal_reversals: BTreeMap<usize, usize>,
     pub payment_terms: Vec<PaymentTerms>,
     pub default_customer_terms_id: Option<u64>,
     pub default_vendor_terms_id: Option<u64>,
@@ -458,6 +489,9 @@ impl Default for Operations {
             employees: vec![],
             employee_profiles: BTreeMap::new(),
             wages: vec![],
+            wages_cogs_migrated: false,
+            journal_payments: BTreeMap::new(),
+            journal_reversals: BTreeMap::new(),
             payment_terms: default_payment_terms(),
             // Normalize maps the legacy numeric default into these selectors.
             default_customer_terms_id: None,
@@ -596,6 +630,141 @@ mod tests {
         assert_eq!(data.ops.wages.len(), 1);
         data.record_wages("Ari", "2026-12-13", "Run 25", amounts, None).unwrap();
         assert!(data.journal.last().unwrap().splits.contains(&("Wages payable".into(), -77_000)));
+    }
+
+    #[test]
+    fn wages_are_cogs_for_new_and_existing_books() {
+        let mut data = Data::default();
+        let wages = |data: &Data| data.ops.accounts.iter().position(|a| a.name == "Wages and salaries").unwrap();
+        let index = wages(&data);
+        assert_eq!(data.ops.accounts[index].reporting_class(), "COGS");
+        data.ops.accounts[index].reporting_class = "SG&A".into();
+        data.normalize();
+        assert_eq!(data.ops.accounts[wages(&data)].reporting_class(), "COGS");
+    }
+
+    #[test]
+    fn reversing_payroll_payment_allows_repayment_without_reposting_wages() {
+        let mut data = Data::default();
+        data.ops.employees.push("Ari".into());
+        data.record_wage_run("2026-12-11", "Run 24", &[("Ari".into(), [10_000, 0, 1_000, 0, 0, 0, 0, 0, 0])], Some("Bank account")).unwrap();
+        let run = data.ops.wages[0].run.clone().unwrap();
+        data.reverse_journal(1, "2026-12-12", "Wrong payment account").unwrap();
+        assert!(data.ops.wages[0].payment.is_none());
+        assert!(data.pay_wage_run(&run, "2026-12-11", "Bank account").is_err());
+        data.pay_wage_run(&run, "2026-12-12", "Bank account").unwrap();
+        assert_ne!(data.journal[1].reference, data.journal[3].reference);
+        assert_eq!(data.account("Wages and salaries", "0000", "9999"), 10_000);
+        assert_eq!(data.account("Wages payable", "0000", "9999"), 0);
+    }
+
+    #[test]
+    fn same_date_payroll_requires_confirmation_and_gets_a_distinct_run() {
+        let mut data = Data::default();
+        data.ops.employees.push("Ari".into());
+        let rows = [("Ari".into(), [10_000, 0, 0, 0, 0, 0, 0, 0, 0])];
+        let date = "2026-12-11";
+        data.post_wage_run(date, &rows, None, false).unwrap();
+        assert!(data.post_wage_run(date, &rows, None, false).is_err());
+        assert_eq!(data.journal.len(), 1);
+        data.post_wage_run(date, &rows, None, true).unwrap();
+        assert_ne!(data.ops.wages[0].payroll_reference, data.ops.wages[1].payroll_reference);
+        assert_eq!(data.wage_summary(date, date, None).employees["Ari"].periods.len(), 2);
+    }
+
+    #[test]
+    fn wage_summary_uses_inclusive_posting_dates_and_employee_scope() {
+        let mut data = Data::default();
+        data.ops.employees = vec!["Ari".into(), "Sam".into()];
+        let ari = [10_000, 2_000, 1_000, 500, 200, 100, 500, 280, 0];
+        let sam = [8_000, 0, 600, 0, 0, 0, 0, 0, 0];
+        data.record_wage_run("2026-12-01", "Start", &[("Ari".into(), ari)], None).unwrap();
+        data.record_wage_run("2026-12-15", "End", &[("Sam".into(), sam)], Some("Bank account")).unwrap();
+        data.record_wage_run("2026-12-16", "Later", &[("Ari".into(), ari)], None).unwrap();
+
+        let summary = data.wage_summary("2026-12-01", "2026-12-15", None);
+        assert_eq!(summary.totals, [20_000, 18_000, 2_000, 2_400, 17_600]);
+        assert_eq!(summary.employees.len(), 2);
+        assert_eq!(summary.employees["Ari"].totals[4], 10_200);
+        assert_eq!(summary.employees["Sam"].totals[4], 7_400);
+        let ari = data.wage_summary("2026-12-01", "2026-12-15", Some("Ari"));
+        assert_eq!(ari.totals, [12_000, 10_000, 2_000, 1_800, 10_200]);
+        assert_eq!(ari.employees["Ari"].periods.len(), 1);
+        assert!(!ari.employees.contains_key("Sam"));
+        let extended = data.wage_summary("2026-12-01", "2026-12-16", None);
+        assert_eq!(extended.employees["Ari"].periods.len(), 2);
+        assert_eq!(extended.employees["Ari"].totals, [24_000, 20_000, 4_000, 3_600, 20_400]);
+        let empty = data.wage_summary("2026-12-02", "2026-12-14", None);
+        assert_eq!(empty.totals, [0; 5]);
+        assert!(empty.employees.is_empty());
+    }
+
+    #[test]
+    fn wage_editor_prefills_saved_amounts_and_only_unambiguous_legacy_deductions() {
+        let mut data = Data::default();
+        data.ops.employees.push("Ari".into());
+        let ambiguous = [10_000, 200, 1_000, 300, 100, 0, 300, 140, 0];
+        let recoverable = [10_000, 0, 1_000, 300, 0, 0, 300, 0, 0];
+        let date = "2026-12-11";
+        data.record_wages("Ari", date, "Combined", ambiguous, None).unwrap();
+        data.record_wages("Ari", date, "Single contribution", recoverable, None).unwrap();
+        assert_eq!(Data::wage_edit_amounts(&data.ops.wages[0], &data.journal[0]), ambiguous.map(Some));
+
+        data.ops.wages[0].amounts = None;
+        data.ops.wages[1].amounts = None;
+        assert_eq!(Data::wage_edit_amounts(&data.ops.wages[0], &data.journal[0]),
+            [Some(10_000), Some(200), Some(1_000), None, None, Some(0), None, None, Some(0)]);
+        assert_eq!(Data::wage_edit_amounts(&data.ops.wages[1], &data.journal[1]), recoverable.map(Some));
+    }
+
+    #[test]
+    fn wage_correction_preserves_original_and_uses_corrected_net_for_payment() {
+        let mut data = Data::default();
+        data.ops.employees.push("Ari".into());
+        let date = "2026-12-11";
+        let original = [10_000, 0, 1_000, 0, 0, 0, 0, 0, 0];
+        data.record_wage_run(date, "Run 24", &[("Ari".into(), original)], None).unwrap();
+        let run = data.ops.wages[0].reference.clone();
+        let original_splits = data.journal[0].splits.clone();
+        let mut updated = original;
+        updated[1] = 2_000;
+        data.settings.lock_date = date.into();
+        assert!(data.correct_wages(&run, "Missed bonus", updated).is_err());
+        assert_eq!(data.journal.len(), 1);
+        data.settings.lock_date.clear();
+        let replacement = data.correct_wages(&run, "Missed bonus", updated).unwrap();
+        assert_eq!(data.journal[0].splits, original_splits);
+        assert_eq!(data.journal[1].splits, original_splits.into_iter().map(|(account, value)| (account, -value)).collect::<Vec<_>>());
+        assert_eq!(data.journal[2].reference, replacement);
+        assert_eq!(data.ops.wages[0].amounts, Some(updated));
+        let summary = data.wage_summary(date, date, None);
+        assert_eq!(summary.totals, [12_000, 10_000, 2_000, 1_000, 11_000]);
+        assert_eq!(summary.employees["Ari"].periods.len(), 1);
+        assert_eq!(summary.employees["Ari"].periods[&(date, "Run 24", Some(run.as_str()))], summary.totals);
+        assert!(data.correct_wages(&run, "Outdated form", original).is_err());
+        data.pay_wage_run(&run, date, "Bank account").unwrap();
+        assert_eq!(data.journal[3].splits, [("Wages payable".into(), 11_000), ("Bank account".into(), -11_000)]);
+        assert!(data.correct_wages(&replacement, "Changes net", original).is_err());
+        updated[0] += 1_000;
+        updated[2] += 1_000;
+        data.correct_wages(&replacement, "Tax and wages understated", updated).unwrap();
+        assert_eq!(data.ops.wages[0].net, 11_000);
+        assert_eq!(data.ops.wages[0].payment.as_deref(), Some(data.journal[3].reference.as_str()));
+        assert!(!data.journal[4..].iter().any(|entry| entry.splits.iter().any(|(account, _)| account == "Bank account")));
+    }
+
+    #[test]
+    fn wage_correction_cannot_over_clear_a_remitted_liability() {
+        let mut data = Data::default();
+        data.ops.employees.push("Ari".into());
+        let original = [10_000, 0, 1_000, 0, 0, 0, 0, 0, 0];
+        data.record_wage_run("2026-12-11", "Run 24", &[("Ari".into(), original)], None).unwrap();
+        let reference = data.ops.wages[0].reference.clone();
+        data.remit_payroll("2026-12-12", "Bank account", "CRA-24", [1_000, 0, 0, 0]).unwrap();
+        let mut updated = original;
+        updated[2] = 900;
+        assert!(data.correct_wages(&reference, "Lower tax", updated).unwrap_err().contains("over-clear"));
+        assert_eq!(data.journal.len(), 2);
     }
 
     #[test]
@@ -1069,7 +1238,7 @@ pub fn standard_accounts() -> Vec<Account> {
         for n in names {
             let reporting_class = if kind == "Revenue" {
                 "Revenue".into()
-            } else if kind == "Expense" && n == "Parts" {
+            } else if kind == "Expense" && (n == "Parts" || n == WAGE_EXPENSES[0]) {
                 "COGS".into()
             } else if kind == "Expense" {
                 "SG&A".into()
@@ -1367,6 +1536,16 @@ impl Data {
                 self.ops.accounts.push(a)
             }
         }
+        if !self.ops.wages_cogs_migrated {
+            for account in &mut self.ops.accounts {
+                if account.kind == "Expense" && account.name == WAGE_EXPENSES[0]
+                    && (account.reporting_class.is_empty() || account.reporting_class == "SG&A")
+                {
+                    account.reporting_class = "COGS".into();
+                }
+            }
+            self.ops.wages_cogs_migrated = true;
+        }
         for account in &mut self.ops.accounts {
             if account.sales_category == MISSING_SALES_CATEGORY {
                 account.sales_category = match (account.kind.as_str(), account.name.as_str()) {
@@ -1646,6 +1825,136 @@ impl Data {
         self.journal.last_mut().unwrap().journal = source.into();
         Ok(())
     }
+    fn reversal_source(&self, index: usize) -> Result<ReversalSource, String> {
+        let entry = self.journal.get(index).ok_or("Journal entry not found")?;
+        if self.ops.journal_reversals.contains_key(&index) {
+            return Err("This entry has already been reversed.".into());
+        }
+        if let Some(payment) = self.ops.journal_payments.get(&index) {
+            return Ok(ReversalSource::Payment(*payment));
+        }
+        if let Some(run) = self.ops.wages.iter().find(|row| row.payment.as_deref() == Some(&entry.reference)).and_then(|row| row.run.clone()) {
+            return Ok(ReversalSource::PayrollPayment(run));
+        }
+        if entry.journal == "General" && (entry.reference == "MANUAL" || entry.reference == "OPENING"
+            || entry.reference.starts_with("TRF-") || entry.reference.starts_with("PAYROLL-REM-"))
+            && !entry.splits.iter().any(|(name, _)| matches!(name.as_str(), "Accounts receivable" | "Accounts payable")) {
+            return Ok(ReversalSource::Journal);
+        }
+        // Older payments did not store a journal link. Only infer an unambiguous match.
+        let candidates: Vec<_> = if let Some(method) = entry.memo.strip_prefix("Payment · ").filter(|_| entry.journal == "Cash receipts") {
+            self.payments.iter().filter(|row| row.amount > 0 && row.date == entry.date && row.method == method
+                && self.invoices.iter().any(|invoice| invoice.id == row.invoice && invoice.number == entry.reference)
+                && entry.splits.contains(&("Accounts receivable".into(), -row.amount)))
+                .map(|row| JournalPayment::Customer(row.id)).collect()
+        } else if let Some(expense) = entry.reference.strip_prefix("EXP-").and_then(|id| id.parse::<u64>().ok())
+            .filter(|_| entry.journal == "Cash payments" && entry.memo.starts_with("Bill paid · ")) {
+            self.ops.bill_payments.iter().filter(|row| row.amount > 0 && row.expense == expense && row.date == entry.date
+                && entry.splits.contains(&("Accounts payable".into(), row.amount)) && entry.splits.contains(&(row.account.clone(), -row.amount)))
+                .map(|row| JournalPayment::Supplier(row.id)).collect()
+        } else {
+            return Err("This posting needs a correction through its source record. A journal-only reversal could leave its balance wrong.".into());
+        };
+        let same_entry = self.journal.iter().filter(|other| other.reference == entry.reference && other.date == entry.date
+            && other.journal == entry.journal && other.splits == entry.splits && other.memo == entry.memo).count();
+        if let [payment] = candidates.as_slice() {
+            if same_entry == 1 { return Ok(ReversalSource::Payment(*payment)); }
+        }
+        Err("This older payment cannot be matched uniquely to its journal entry. Do not reverse the journal alone.".into())
+    }
+
+    pub(crate) fn can_reverse_journal(&self, index: usize) -> bool {
+        self.reversal_source(index).is_ok()
+    }
+
+    pub(crate) fn payment_journal(&self, payment: JournalPayment) -> Option<usize> {
+        self.ops.journal_payments.iter().find_map(|(&index, &linked)| (linked == payment).then_some(index))
+            .or_else(|| {
+                let mut candidates = (0..self.journal.len()).filter(|&index| {
+                    matches!(self.reversal_source(index), Ok(ReversalSource::Payment(linked)) if linked == payment)
+                });
+                let index = candidates.next()?;
+                candidates.next().is_none().then_some(index)
+            })
+    }
+
+    pub(crate) fn reverse_journal(&mut self, index: usize, date: &str, reason: &str) -> Result<usize, String> {
+        let source = self.reversal_source(index)?;
+        let original = &self.journal[index];
+        valid_date(date)?;
+        if date < original.date.as_str() { return Err("The reversal date cannot be before the original posting.".into()); }
+        let reason = reason.trim();
+        if reason.is_empty() || reason.chars().count() > 200 || reason.chars().any(char::is_control) {
+            return Err("Enter a reversal reason (up to 200 characters).".into());
+        }
+        if self.ops.reconciliations.iter().any(|row| !row.reversed && row.entries.contains(&index)) {
+            return Err("Undo the bank reconciliation before reversing this entry.".into());
+        }
+        if self.ops.bank_rows.iter().any(|row| row.matched == Some(index)) {
+            return Err("Remove the bank match before reversing this entry.".into());
+        }
+        let mut receipt = None;
+        let mut bill_payment = None;
+        let mut invoice = None;
+        let mut cash_rounding = None;
+        let payment_link = match source {
+            ReversalSource::Payment(payment) => Some(payment),
+            _ => None,
+        };
+        if payment_link.is_some_and(|payment| self.ops.journal_payments.iter().any(|(entry, linked)| {
+            *linked == payment && self.ops.journal_reversals.contains_key(entry)
+        })) {
+            return Err("This payment has already been reversed.".into());
+        }
+        match source {
+            ReversalSource::Payment(JournalPayment::Customer(id)) => {
+                let row = self.payments.iter().find(|row| row.id == id && row.amount > 0).ok_or("Customer payment not found")?;
+                let document = self.invoices.iter().find(|invoice| invoice.id == row.invoice && invoice.status == "Posted").ok_or("Posted invoice not found")?;
+                if self.ops.deposits.iter().any(|deposit| deposit.correction_invoice == Some(row.invoice)) {
+                    return Err("This invoice has a correction that moved funds to a deposit. Review the linked funds before reversing the payment.".into());
+                }
+                invoice = Some(document.clone());
+                cash_rounding = self.ops.cash_rounding.iter().find(|rounding| rounding.payment == id).map(|rounding| (-rounding.actual, -rounding.difference));
+                receipt = Some(row.clone());
+            }
+            ReversalSource::Payment(JournalPayment::Supplier(id)) => {
+                let row = self.ops.bill_payments.iter().find(|row| row.id == id && row.amount > 0).ok_or("Supplier payment not found")?;
+                if !self.expenses.iter().any(|expense| expense.id == row.expense && !expense.voided && !expense.paid) {
+                    return Err("The original unpaid supplier bill was not found.".into());
+                }
+                bill_payment = Some(row.clone());
+            }
+            _ => {}
+        }
+        let id = self.next.checked_add(1).ok_or("No reversal reference numbers available")?;
+        let reference = format!("JREV-{id}");
+        if self.journal.iter().any(|entry| entry.reference == reference) { return Err("Reversal reference already exists.".into()); }
+        let splits = original.splits.iter().map(|(account, amount)| amount.checked_neg().map(|amount| (account.clone(), amount))
+            .ok_or("Invalid original posting amount")).collect::<Result<Vec<_>, _>>()?;
+        let journal = original.journal.clone();
+        let memo = format!("Reversal of {} (#{}): {reason}", original.reference, index + 1);
+        self.source_post(&journal, date, &reference, &memo, splits)?;
+        self.next = id;
+        let reversal = self.journal.len() - 1;
+        self.ops.journal_reversals.insert(index, reversal);
+        if let Some(payment) = payment_link { self.ops.journal_payments.insert(index, payment); }
+        if let Some(row) = receipt {
+            self.payments.push(Payment { id, date: date.into(), amount: -row.amount, reference: reference.clone(), ..row });
+            if let Some((actual, difference)) = cash_rounding {
+                self.ops.cash_rounding.push(CashRounding { payment: id, actual, difference });
+            }
+        }
+        if let Some(row) = bill_payment {
+            self.ops.bill_payments.push(BillPayment { id, date: date.into(), amount: -row.amount, ..row });
+        }
+        if let Some(invoice) = invoice { self.record_invoice_event(&invoice, "Payment reversed", &memo); }
+        if let ReversalSource::PayrollPayment(run) = source {
+            for row in self.ops.wages.iter_mut().filter(|row| row.run.as_deref() == Some(&run)) { row.payment = None; }
+        }
+        self.log(format!("{reference}: {memo}"));
+        Ok(reversal)
+    }
+
     pub fn bank_valid(&self, a: &str) -> Result<(), String> {
         if self.ops.accounts.iter().any(|x| {
             x.name == a
@@ -1856,6 +2165,7 @@ impl Data {
             amount,
             reference: reference.into(),
         });
+        self.ops.journal_payments.insert(self.journal.len() - 1, JournalPayment::Customer(id));
         if diff != 0 {
             self.ops.cash_rounding.push(CashRounding {
                 payment: id,
@@ -2585,6 +2895,35 @@ impl Data {
             }
         }
     }
+    pub(crate) fn wage_edit_amounts(record: &WageRecord, entry: &Entry) -> [Option<i64>; 9] {
+        if let Some(amounts) = record.amounts { return amounts.map(Some); }
+        let mut amounts = [None; 9];
+        amounts[0] = record.gross.checked_sub(record.bonus);
+        amounts[1] = Some(record.bonus);
+        let balance = |account: &str| entry.splits.iter().filter(|(name, _)| name == account)
+            .map(|(_, amount)| i128::from(*amount)).sum::<i128>();
+        let tax = -balance(WAGE_LIABILITIES[1]);
+        amounts[2] = i64::try_from(tax).ok().filter(|amount| *amount >= 0);
+        let combined = [2, 3, 4].map(|i| -balance(WAGE_LIABILITIES[i]));
+        let employer = balance(WAGE_EXPENSES[1]);
+        let total = combined.iter().sum::<i128>();
+        if combined.iter().any(|amount| *amount < 0) || !(0..=total).contains(&employer)
+            || i128::from(record.gross) - i128::from(record.net) != tax + total - employer
+        {
+            return amounts;
+        }
+        for (i, payable) in combined.into_iter().enumerate() {
+            // The other liabilities can absorb at most their combined balance.
+            let minimum = (employer - (total - payable)).max(0);
+            let maximum = employer.min(payable);
+            if minimum == maximum {
+                amounts[3 + i] = i64::try_from(payable - minimum).ok();
+                amounts[6 + i] = i64::try_from(minimum).ok();
+            }
+        }
+        amounts
+    }
+
     pub(crate) fn wage_splits(&self, amounts: [i64; 9], bank: Option<&str>) -> Result<Vec<(String, i64)>, String> {
         let [regular, bonus, tax, cpp, ei, other, employer_cpp, employer_ei, other_employer] = amounts;
         if amounts.iter().any(|amount| !(0..=100_000_000_000).contains(amount)) {
@@ -2636,12 +2975,34 @@ impl Data {
             employee: employee.into(), reference: reference.clone(), payroll_reference: payroll_reference.into(),
             gross: amounts[0] + amounts[1], bonus: amounts[1],
             net: amounts[0] + amounts[1] - amounts[2..6].iter().sum::<i64>(),
+            amounts: Some(amounts),
             run: None, payment: None,
         });
         self.log(format!("Wages recorded: {reference}"));
         Ok(reference)
     }
-    pub(crate) fn record_wage_run(&mut self, date: &str, reference: &str, rows: &[(String, [i64; 9])], paid_from: Option<&str>) -> Result<(), String> {
+    pub(crate) fn has_wages_on(&self, date: &str) -> bool {
+        let references: BTreeSet<_> = self.journal.iter().filter(|entry| entry.date == date)
+            .map(|entry| entry.reference.as_str()).collect();
+        self.ops.wages.iter().any(|row| references.contains(row.reference.as_str()))
+    }
+
+    pub(crate) fn post_wage_run(&mut self, date: &str, rows: &[(String, [i64; 9])], paid_from: Option<&str>, confirmed_same_date: bool) -> Result<(), String> {
+        if !confirmed_same_date && self.has_wages_on(date) {
+            return Err("Wages are already posted on this date. Confirm before posting another run.".into());
+        }
+        let mut id = self.next;
+        let reference = loop {
+            id = id.checked_add(1).ok_or("No payroll reference numbers available")?;
+            let reference = format!("Payroll {id}");
+            if !self.ops.wages.iter().any(|row| row.payroll_reference.eq_ignore_ascii_case(&reference)) {
+                break reference;
+            }
+        };
+        self.record_wage_run(date, &reference, rows, paid_from)
+    }
+
+    fn record_wage_run(&mut self, date: &str, reference: &str, rows: &[(String, [i64; 9])], paid_from: Option<&str>) -> Result<(), String> {
         if rows.is_empty() { return Err("Enter wages for at least one employee.".into()); }
         if self.ops.wages.iter().any(|row| row.run.is_some() && row.payroll_reference.eq_ignore_ascii_case(reference.trim())) {
             return Err("That payroll run reference has already been posted.".into());
@@ -2668,14 +3029,92 @@ impl Data {
         result
     }
 
+    pub(crate) fn correct_wages(&mut self, reference: &str, reason: &str, amounts: [i64; 9]) -> Result<String, String> {
+        let reason = reason.trim();
+        if reason.is_empty() || reason.chars().count() > 200 || reason.chars().any(char::is_control) {
+            return Err("Enter a correction reason (up to 200 characters).".into());
+        }
+        let index = self.ops.wages.iter().position(|row| row.reference == reference)
+            .ok_or("This wage entry is no longer current. Reopen it from wage history.")?;
+        let row = &self.ops.wages[index];
+        let original = self.journal.iter().find(|entry| entry.reference == reference)
+            .ok_or("Original wage journal entry not found.")?;
+        let date = original.date.clone();
+        let splits = self.wage_splits(amounts, None)?;
+        let gross = amounts[0] + amounts[1];
+        let net = gross - amounts[2..6].iter().sum::<i64>();
+        if row.net > 0 && !original.splits.contains(&(WAGE_LIABILITIES[0].into(), -row.net)) {
+            return Err("This older wage entry posted directly to the bank. Use a reviewed payroll adjustment so the bank entry is preserved.".into());
+        }
+        let paid = row.payment.is_some() || row.run.as_ref().is_some_and(|run| {
+            self.journal.iter().enumerate().any(|(index, entry)| entry.reference == format!("PAY-{run}") && !self.ops.journal_reversals.contains_key(&index))
+        });
+        if paid && net != row.net {
+            return Err("This run is already paid. A correction that changes net pay requires a separate payroll adjustment.".into());
+        }
+        if row.amounts == Some(amounts) {
+            return Err("No wage amounts have changed.".into());
+        }
+        // A reduction cannot leave a payroll liability over-cleared at any later posting date.
+        for account in WAGE_LIABILITIES {
+            let credit = |splits: &[(String, i64)]| splits.iter().filter(|(name, _)| name == account)
+                .map(|(_, amount)| -i128::from(*amount)).sum::<i128>();
+            let reduction = credit(&original.splits) - credit(&splits);
+            if reduction <= 0 { continue; }
+            let mut balance = 0;
+            let mut later = BTreeMap::new();
+            for entry in &self.journal {
+                let change = credit(&entry.splits);
+                if entry.date <= date { balance += change; }
+                else if change != 0 { *later.entry(&entry.date).or_insert(0) += change; }
+            }
+            if balance < reduction || later.values().any(|change| { balance += change; balance < reduction }) {
+                return Err(format!("This correction would over-clear {account}. Review the recorded payments or remittances first."));
+            }
+        }
+        let reversal = original.splits.iter().map(|(name, amount)| {
+            amount.checked_neg().map(|value| (name.clone(), value)).ok_or("Invalid original wage amount.")
+        }).collect::<Result<Vec<_>, _>>()?;
+        let mut id = self.next;
+        let (replacement, reverse_ref) = loop {
+            id = id.checked_add(1).ok_or("No wage reference numbers available")?;
+            let replacement = format!("WAGE-{id}");
+            let reverse_ref = format!("REV-{replacement}");
+            if !self.journal.iter().any(|entry| entry.reference == replacement || entry.reference == reverse_ref) {
+                break (replacement, reverse_ref);
+            }
+        };
+        let checkpoint = self.journal.len();
+        self.source_post("General", &date, &reverse_ref, &format!("Reversal of {reference}; replaced by {replacement}: {reason}"), reversal)?;
+        if let Err(error) = self.source_post("General", &date, &replacement, &format!("Correction of {reference}: {reason}"), splits) {
+            self.journal.truncate(checkpoint);
+            return Err(error);
+        }
+        self.next = id;
+        let row = &mut self.ops.wages[index];
+        row.reference = replacement.clone();
+        row.gross = gross;
+        row.bonus = amounts[1];
+        row.net = net;
+        row.amounts = Some(amounts);
+        self.log(format!("Wages corrected: {reference} -> {replacement}"));
+        Ok(replacement)
+    }
+
     pub(crate) fn pay_wage_run(&mut self, run: &str, date: &str, bank: &str) -> Result<(), String> {
         let records: Vec<_> = self.ops.wages.iter().filter(|row| row.run.as_deref() == Some(run)).collect();
         if records.is_empty() || records.iter().any(|row| row.payment.is_some()) {
             return Err("This payroll run is missing or already marked paid.".into());
         }
-        let reference = format!("PAY-{run}");
-        if self.journal.iter().any(|entry| entry.reference == reference) {
-            return Err("A payment with this payroll reference has already been posted.".into());
+        let base = format!("PAY-{run}");
+        let mut reference = base.clone();
+        let mut attempt = 1;
+        while let Some((index, _)) = self.journal.iter().enumerate().find(|(_, entry)| entry.reference == reference) {
+            let reversal = self.ops.journal_reversals.get(&index).and_then(|index| self.journal.get(*index))
+                .ok_or("A payment with this payroll reference is still active.")?;
+            if reversal.date.as_str() > date { return Err("The replacement payment cannot be dated before the reversal.".into()); }
+            attempt += 1;
+            reference = format!("{base}-{attempt}");
         }
         if !self.journal.iter().any(|entry| entry.reference == run && entry.date.as_str() <= date) {
             return Err("Payment date cannot be before the wage posting date.".into());
@@ -2694,6 +3133,29 @@ impl Data {
         self.log(format!("Payroll run marked paid: {reference}"));
         Ok(())
     }
+    pub(crate) fn wage_summary(&self, from: &str, through: &str, employee: Option<&str>) -> WageSummary<'_> {
+        let dates: BTreeMap<_, _> = self.journal.iter()
+            .filter(|entry| (from..=through).contains(&entry.date.as_str()))
+            .map(|entry| (entry.reference.as_str(), entry.date.as_str())).collect();
+        let mut summary = WageSummary::default();
+        // Wage records point to the current posting, not its prior versions or reversals.
+        for wage in &self.ops.wages {
+            if !employee.is_none_or(|name| name == wage.employee) { continue; }
+            if let Some(&date) = dates.get(wage.reference.as_str()) {
+                let key = (date, wage.payroll_reference.as_str(), wage.run.as_deref());
+                let employee = summary.employees.entry(wage.employee.as_str()).or_default();
+                let period = employee.periods.entry(key).or_default();
+                let totals = [wage.gross, wage.gross - wage.bonus, wage.bonus, wage.gross - wage.net, wage.net];
+                for (i, total) in totals.into_iter().enumerate() {
+                    summary.totals[i] += total;
+                    employee.totals[i] += total;
+                    period[i] += total;
+                }
+            }
+        }
+        summary
+    }
+
     pub(crate) fn payroll_balances(&self, date: &str) -> [i128; 4] {
         let mut balances = [0; 4];
         for entry in self.journal.iter().filter(|entry| entry.date.as_str() <= date) {
@@ -2716,7 +3178,8 @@ impl Data {
             return Err("Record CRA and other deductions as separate payments.".into());
         }
         let memo = format!("Payroll remittance ({}) · {confirmation}", if amounts[3] == 0 { "CRA" } else { "Other deductions" });
-        if self.journal.iter().any(|entry| entry.reference.starts_with("PAYROLL-REM-") && entry.memo.eq_ignore_ascii_case(&memo)) {
+        if self.journal.iter().enumerate().any(|(index, entry)| entry.reference.starts_with("PAYROLL-REM-") && entry.memo.eq_ignore_ascii_case(&memo)
+            && (!self.ops.journal_reversals.contains_key(&index) || self.ops.journal_reversals.get(&index).and_then(|index| self.journal.get(*index)).is_none_or(|entry| entry.date.as_str() > date))) {
             return Err("This payroll payment reference has already been recorded.".into());
         }
         if !self.ops.accounts.iter().any(|a| a.name == bank && a.active && a.cash && a.kind == "Asset") {
@@ -2951,6 +3414,7 @@ impl Data {
             amount,
             account: account.into(),
         });
+        self.ops.journal_payments.insert(self.journal.len() - 1, JournalPayment::Supplier(id));
         self.log(format!("Bill EXP-{expense} payment · {}", money(amount)));
         Ok(())
     }

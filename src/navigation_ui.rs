@@ -694,6 +694,11 @@ impl ShopApp {
                 }
             }
             Target::Journal(index) => {
+                if let Some(reference) = self.d.journal.get(index).map(|entry| &entry.reference)
+                    .filter(|reference| self.d.ops.wages.iter().any(|row| &row.reference == *reference)).cloned()
+                {
+                    if ui.button("Edit wages").clicked() { self.edit_wages(&reference); }
+                }
                 if let Some(source) = records::source(&self.d, index) {
                     if primary(ui, "Open source transaction →").clicked() {
                         self.open_record(source, false);
@@ -733,6 +738,7 @@ impl ShopApp {
                         });
                     });
                 }
+                self.journal_reversal_panel(ui, index);
             }
             _ => {}
         }
@@ -904,6 +910,40 @@ impl ShopApp {
             ("detail", "history") => Some("Back to service history"),
             ("purchase_detail", "vendor") => Some("Back to supplier"),
             _ => None,
+        }
+    }
+
+    fn journal_reversal_panel(&mut self, ui: &mut Ui, index: usize) {
+        if let Some(&reversal) = self.d.ops.journal_reversals.get(&index) {
+            if ui.link("Open reversal entry").clicked() { self.open_record(Target::Journal(reversal), false); }
+            return;
+        }
+        if let Some((&original, _)) = self.d.ops.journal_reversals.iter().find(|(_, reversal)| **reversal == index) {
+            if ui.link("Open original entry").clicked() { self.open_record(Target::Journal(original), false); }
+            return;
+        }
+        if !self.d.can_reverse_journal(index) { return; }
+        let key = Id::new(("journal_reversal", &self.work.companies.active, self.active_tab_id(), index));
+        let (mut date, mut reason) = ui.data(|data| data.get_temp::<(String, String)>(key))
+            .unwrap_or_else(|| (today().max(self.d.journal[index].date.clone()), String::new()));
+        let mut posted = None;
+        CollapsingHeader::new("Reverse transaction").id_salt(key).show(ui, |ui| {
+            muted(ui, "Post an opposite entry to correct the books. This does not move money or remove the original posting.");
+            date_field(ui, "Reversal date", &mut date);
+            field(ui, "Reason", &mut reason);
+            let open_period = self.d.settings.lock_date.is_empty() || date > self.d.settings.lock_date;
+            if !open_period { muted(ui, "Choose a reversal date in an open period."); }
+            if ui.add_enabled(open_period && date_valid(&date) && !reason.trim().is_empty(), Button::new("Post reversal")).clicked() {
+                self.unlock = false;
+                self.commit(|d| { posted = Some(d.reverse_journal(index, &date, &reason)?); Ok(()) });
+            }
+        });
+        if let Some(reversal) = posted.filter(|_| self.error.is_empty()) {
+            ui.data_mut(|data| data.remove::<(String, String)>(key));
+            self.open_record(Target::Journal(reversal), false);
+            self.notice = "Reversal posted. The original entry was kept.".into();
+        } else {
+            ui.data_mut(|data| data.insert_temp(key, (date, reason)));
         }
     }
     pub(super) fn has_other_open_editors(&self) -> bool {

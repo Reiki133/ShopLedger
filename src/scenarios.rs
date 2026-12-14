@@ -267,6 +267,19 @@ fn partial_bill_payments_and_supplier_returns_clear_payables() {
     balanced(&d);
 }
 #[test]
+fn reversing_a_supplier_payment_reopens_the_bill() {
+    let mut d = books();
+    let id = purchase(&mut d, 10_000, 1_300, false);
+    d.pay_bill(id, 5_000, "Bank account", "2027-01-02").unwrap();
+    let payment = d.journal.len() - 1;
+    assert_eq!(d.bill_balance(&d.expenses[0]), 6_300);
+    d.reverse_journal(payment, "2027-01-03", "Payment entered in error").unwrap();
+    assert_eq!(d.bill_balance(&d.expenses[0]), 11_300);
+    assert_eq!(d.account("Accounts payable", "0000", "9999"), -11_300);
+    balanced(&d);
+}
+
+#[test]
 fn supplier_credit_can_pay_a_different_bill() {
     let mut d = books();
     let first = purchase(&mut d, 10000, 1300, true);

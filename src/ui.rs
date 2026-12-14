@@ -3416,6 +3416,7 @@ impl ShopApp {
             rows.extend(payments.iter().map(|p| vec![i.number.clone(), p.date.clone(), p.method.clone(), p.reference.clone(), decimal(p.amount)]));
             rows
         });
+        let mut payment_entry = None;
         for payment in payments {
             card().inner_margin(10).show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -3428,8 +3429,13 @@ impl ShopApp {
                 if !payment.reference.is_empty() {
                     muted(ui, &payment.reference);
                 }
+                if payment.amount > 0 && ui.small_button("Open payment entry").clicked() {
+                    payment_entry = self.d.payment_journal(JournalPayment::Customer(payment.id));
+                    if payment_entry.is_none() { self.error = "No unique journal entry was found for this payment.".into(); }
+                }
             });
         }
+        if let Some(index) = payment_entry { self.open_record(crate::records::Target::Journal(index), false); }
     }
     fn invoice_activity_tab(&mut self, ui: &mut Ui, i: &Invoice) {
         let events = self

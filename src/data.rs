@@ -1789,6 +1789,24 @@ mod tests {
         assert_eq!(d.invoices.len(), 2);
     }
     #[test]
+    fn receipt_reversal_restores_receivable_and_preserves_original() {
+        let mut data = books();
+        data.issue(sale("INV-REVERSE", 10_000)).unwrap();
+        let invoice = data.invoices.last().unwrap().clone();
+        let total = invoice.total();
+        data.receive(invoice.id, total, "Cash", "Cash on hand", "2026-06-10", "Receipt").unwrap();
+        let index = data.journal.len() - 1;
+        let original = data.journal[index].splits.clone();
+        assert_eq!(data.balance(&invoice), 0);
+        assert!(data.reverse_journal(index, "2026-06-09", "Wrong receipt").is_err());
+        let reversal = data.reverse_journal(index, "2026-06-11", "Wrong receipt").unwrap();
+        assert_eq!(data.balance(&invoice), total);
+        assert_eq!(data.journal[index].splits, original);
+        assert_eq!(data.journal[reversal].splits, original.into_iter().map(|(account, amount)| (account, -amount)).collect::<Vec<_>>());
+        assert!(data.reverse_journal(index, "2026-06-11", "Duplicate").is_err());
+    }
+
+    #[test]
     fn void_reverses_without_erasing_and_paid_void_is_blocked() {
         let mut d = books();
         d.issue(sale("INV-1", 8407)).unwrap();
