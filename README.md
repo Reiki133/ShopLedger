@@ -20,10 +20,10 @@ Archived companies are still available to search and print, but you cannot chang
 | Record a customer payment, deposit, or credit | Open the customer card or invoice. Use the payment controls to record or apply the money. |
 | Enter a supplier bill or attach a receipt | Open **Suppliers & bills**, or choose **Purchase** from **+ New**. |
 | Reuse common parts or jobs | Save items and service packages under **Items & packages**. |
-| Review employee hours or record wages | Open **Work → Employees**. |
+| Review billed hours, record wages, or export a wage report | Open **Work → Employees**. |
 | Match bank transactions or reconcile a statement | Open **Banking**. |
 | Review reports or HST figures | Open **Reports & HST**. |
-| See the bookkeeping behind a transaction | Open **Journals & ledger**. Choose a transaction to see its source or use **View journal entry** to see the debits and credits. |
+| See the bookkeeping behind a transaction | Open **Journals & ledger** to review the debits and credits. If you’re reviewing a transaction in **Chart of Accounts**, click **Open Transaction** beside **Close transaction** to open the linked record or full journal entry. |
 
 ### Invoices and estimates
 
@@ -44,9 +44,22 @@ To change the logo, layout, or wording of newly generated PDFs, open **Settings 
 
 **Billed hours** track labour charged to customers. They are not hours worked for payroll.
 
-1. Open **Work → Employees → Record wages**, or choose **Record wages** from **+ New**. Enter the run date and reference once, then fill in the verified amounts for each employee being paid. Leave the other rows blank.
-2. Review gross and net pay, then post the run. If the whole run was already paid from one account on that date, select **Mark run paid when posting**. Otherwise, use **Employees → Wages → Mark run paid** after payment. This records one combined bank payment and clears **Wages payable** without recording wages as a second expense.
-3. After paying the CRA, open **Employees → Wages → Record payroll remittance**. Enter the payment date, bank account, and confirmation or bank reference. Enter the amounts actually paid for income tax, CPP/CPP2, and EI. Use **Fill outstanding amounts** only if those balances match your payment. Record payments to other organizations separately under **Other deductions**.
+### Record a payroll run
+
+1. Choose **Record wages** from **Work → Employees** or the **+ New** menu. Pick the journal date, then enter each employee’s verified amounts. Put regular wages and bonuses in separate fields. Blank amount fields count as zero; leave an entire row blank to skip that employee.
+2. Review gross and net pay before posting. ShopLedger assigns the run reference automatically. If wages are already posted on that date, the app asks whether to cancel or post another run anyway.
+3. If the whole run was already paid from one bank account on the journal date, check **Mark run paid when posting**. Otherwise, use **Mark run paid** on the **Wages** tab after making the payment. Either option records one combined bank payment and clears **Wages payable** without recording wages twice.
+
+### Review or correct wages
+
+- Open **Work → Employees → Wages** and choose a date range. The summary shows gross pay, regular wages, bonuses, employee deductions, and net pay. Click an employee’s name to expand their pay periods, or open the **Wages** tab on their employee card.
+- Use **Open in Excel** or **Export CSV** to get the totals and all pay-period rows in the selected range, even if the rows are collapsed. Only the latest posted amounts appear in the report; the journal keeps the earlier entries for reference.
+- Choose **Edit wages** in wage history or on the journal entry and enter a reason. ShopLedger keeps the original and posts a reversal and a corrected entry. Check older entries against your payroll records if the app can’t recover the full deduction breakdown. If the run is already paid, this edit can’t change net pay; reverse an erroneous payment first or record a separate adjustment for money that actually moved.
+- On the profit and loss report, **Wages and salaries** is grouped under **Cost of Goods Sold (COGS)** by default.
+
+### Record a remittance
+
+After paying the CRA, open **Employees → Wages → Record payroll remittance**. Enter the payment date, bank account, and confirmation or bank reference. Enter the amounts actually paid for income tax, CPP/CPP2, and EI. Use **Fill outstanding amounts** only if those balances match your payment. Record payments to other organizations separately under **Other deductions**.
 
 ShopLedger records payroll and remittances in the books. It does not calculate payroll deductions, send money, or file returns.
 
@@ -55,7 +68,13 @@ ShopLedger records payroll and remittances in the books. It does not calculate p
 - Import bank transactions under **Daily operations → Imports & recovery**. In **Banking**, match lines to transactions already in the books rather than recording them again. Reconcile the account against your bank statement.
 - Use the profit and loss, balance sheet, trial balance, cash flow, and aging reports to review your books. Export reports and transaction details for your accountant.
 - ShopLedger prepares Ontario regular-method HST working papers for review. It does not file your HST return or certify compliance. Ask your accountant to review tax eligibility, opening balances, adjustments, and the difference between book depreciation and tax depreciation.
-- Posting to a closed accounting period is restricted. Where an override is available, it must be confirmed and is logged. Use credits or corrections for posted transactions rather than entering the same transaction again.
+- Posting to a closed accounting period is restricted. Where an override is available, it must be confirmed and is logged.
+
+### Correct a posted transaction
+
+Use **Reverse transaction** on supported journal entries, such as manual entries, transfers, customer and supplier payments, and payroll payments and remittances. Enter the reversal date and a reason. ShopLedger posts the opposite entry and keeps the original. It does not move money. If the entry was matched to a bank transaction or reconciled, undo the reconciliation or match first, as applicable.
+
+Not every entry can be reversed from the journal. If the option is unavailable, open the original invoice, bill, or other source record and use its available credit, void, or correction action. Avoid posting the same transaction again to fix a mistake.
 
 ## Imports and backups
 
