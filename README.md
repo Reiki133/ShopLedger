@@ -1,108 +1,115 @@
-# ShopLedger desktop accounting
+# ShopLedger
 
-A Rust/eframe desktop accounting application for an Ontario auto shop. The first launch retains the existing labelled sample business. Use the company-name button or **Daily operations → Companies** to create a real company with fresh books; each company has its own SQLite file, settings, records, receipts, exports, and backups. Archives remain searchable and printable, and changes in an archived company are blocked.
+ShopLedger helps Ontario auto shops manage customers, vehicles, invoices, bills, and bookkeeping. The desktop app keeps your books on the shop computer. You can also connect from another desktop or an Android device if you set up remote access.
 
-## Tabs, history and searches
+## Start here
 
-Use **+ Tab** for another workspace or **Duplicate** to copy the current tab and its draft/filters. Each tab keeps its page searches, dates, selected records and entry fields while you move between tabs. **Back / Forward** restores previous pages and record views; invoice and expense drafts remain available when you return. Closing a tab containing an entry form asks before discarding it. Company switching keeps each company's tabs separate and restores them when you return during the current app session; tabs and unsaved forms are not retained after closing the application. Posted records always use the shared current company data, not a separate copy of its books.
+1. **Try the sample business.** It opens the first time you run ShopLedger. Use it to practise without changing your real books.
+2. **Create your company.** Click the company name at the top of the app, or open **Daily operations → Companies**. Each company has its own books, settings, and receipts.
+3. **Check your starting balances.** If you are moving from another system, review the import preview and check the opening trial balance against your old books before posting new transactions.
+4. **Make a backup.** Use **Daily operations → Imports & recovery**. Keep an extra copy away from the shop computer.
 
-The top **Search all records** searches the active company's saved records across every date, including invoices/estimates, customers and vehicles, payments, purchases, vendors, journals, deposits/credits/refunds, recurring bills, assets, interest, bank imports/reconciliations, tax records, saved reports, catalog/price changes, attachments' filenames, versions/snapshots, audit events and settings. Results open their exact record and offer **Open in new tab**. Search supports names, phones, plates/VINs, notes, amounts, multiple words and `*`/`?` wildcards, with a record-type filter and category navigation. Results are grouped under Invoices, Estimates, Customers & vehicles, Purchases & suppliers, Payments & customer funds, Items & pricing, Banking & journals, Assets & renewals, Tax & reports, History & audit, and Company settings. Each category has a matching-record count; select one category, collapse/expand sections, or show more records within that section. Counts cover the full search, so busy categories cannot crowd other categories out of a global result limit. History and settings start collapsed to keep the everyday records easy to reach. Category preferences stay with each tab. It searches saved text and metadata rather than reading text inside receipt images.
+Archived companies are still available to search and print, but you cannot change their records.
 
-Every workspace has its own **Search this page** field. These queries stay separate from the global search and from other tabs/pages. Invoice, customer, purchase and journal lists filter in place; overview, catalog, banking, reports, settings and daily operations show matching records in their workspace until cleared. Global results ignore list date/status filters so an old record can still be opened directly.
+## Everyday tasks
 
-Click a transaction heading in **Journals & ledger** to open its invoice, purchase or other source record; manual entries and transfers open their full journal details. **View journal entry** always shows the exact entry and its debit/credit splits. Bank ledger rows also open the exact journal entry. The journal includes cash payments as well as sales, purchases and cash receipts.
+| What you want to do | Where to go |
+| --- | --- |
+| Create an invoice or estimate | **+ New** at the top, or start from a customer or vehicle card. |
+| Find a customer, vehicle, or old invoice | Use **Search all records** at the top. Try a name, phone number, plate, VIN, or invoice number. |
+| Record a customer payment, deposit, or credit | Open the customer card or invoice. Use the payment controls to record or apply the money. |
+| Enter a supplier bill or attach a receipt | Open **Suppliers & bills**, or choose **Purchase** from **+ New**. |
+| Reuse common parts or jobs | Save items and service packages under **Items & packages**. |
+| Review employee hours or record wages | Open **Work → Employees**. |
+| Match bank transactions or reconcile a statement | Open **Banking**. |
+| Review reports or HST figures | Open **Reports & HST**. |
+| See the bookkeeping behind a transaction | Open **Journals & ledger**. Choose a transaction to see its source or use **View journal entry** to see the debits and credits. |
 
-Keyboard shortcuts: Ctrl+T opens a tab, Ctrl+W closes it with draft protection, Ctrl+Tab switches tabs, Ctrl+L focuses global search, and Alt+Left/Right moves back/forward (Command replaces Ctrl for the standard Command shortcuts on macOS).
+### Invoices and estimates
 
-## Expanded popup workspaces
+Search for the customer, pick their vehicle, and add parts or services. You can add another vehicle without starting the invoice over. Click a date field to open its calendar, or type the date directly on desktop. To calculate an amount in a supported field, enter an expression like `2 * 45.50`.
 
-Invoice/estimate editors, document details, customers, expenses, branding, printing, payments, and the other operational popup cards have a **Full screen** button. It expands the card to fill the application window; **Restore window** returns to its smaller size without clearing draft fields. F11 toggles the same view while a popup is open. The expanded state follows the tab, and larger tables/forms use the extra width with scrolling for long content.
+Estimates have a valid-through date. When the customer accepts, use **Convert to invoice**. ShopLedger keeps the original estimate and links it to the new invoice. A posted invoice can be opened for printing, PDF export, or email. Internal billed hours do not print on customer documents.
 
-## Faster invoice and estimate workflow
+To change the logo, layout, or wording of newly generated PDFs, open **Settings & data → Business & data → Customize printed pages**. Preview the design before saving. Existing PDF files do not change until you generate a new copy.
 
-Start from **New invoice**, **New estimate**, or the shortcuts on a customer card. Type a customer's name, phone, or email and click a match or press Enter; the customer's only vehicle is selected automatically. For multiple vehicles, search make/model, year, plate, or VIN. Existing selected search text is selected when you return to the field, so typing replaces it. **Add vehicle → Save & use this vehicle** adds to the selected customer without discarding invoice lines, notes, or dates. Services and parts can be searched in the line picker; internal employee/hour controls stay in an optional section. A blank or whitespace-only discount is treated as zero for totals, drafts, estimates, invoices and exact-total assistance; invalid nonempty discounts still report an error.
+### Tabs, search, and shortcuts
 
-**Invoices & estimates → Estimates** provides customer filtering and Open, Accepted, Expiring soon, Expired, Declined, Converted, and All estimates views. Customer cards also open that customer's estimates directly. New estimates default to 30 days' validity, adjustable per document and in settings. Open estimates expire after their valid-through date; accepted estimates remain awaiting invoice. Renewing an expired quote reopens it and records the action.
+- Use **+ Tab** to open another workspace. Tabs remember what you were working on while the app is open. **Back** and **Forward**, including your mouse’s side buttons, follow the history of the active tab.
+- **Search all records** looks through saved company records across all dates. **Search this page** filters the current workspace. Search can find attachment filenames, but it does not read text inside receipt images.
+- **Ctrl+I** opens a new invoice without replacing an invoice or bill already being edited. Change shortcuts under **Settings & data → Keyboard shortcuts**.
+- Closing a tab with an entry form asks before discarding it. Save drafts you want to keep before quitting ShopLedger. Unsaved forms and tabs do not carry over to the next session.
 
-**Convert to invoice** previews invoice/due dates, odometer, and totals. It creates one new linked invoice, preserves the original estimate, and provides links in both directions. Repeating conversion opens the existing invoice instead of posting twice. A timeline retains saved quote versions and acceptance, renewal, expiry, conversion, and linked-invoice void events. The printed estimate remains a quote with its validity date, and the invoice references its source estimate. Quotes and drafts do not update a vehicle's last service odometer until an invoice posts.
+## Wages and remittances
 
-Older versions converted estimates in place and discarded their original state. The update preserves those existing invoices and does not fabricate missing estimate versions or links. Existing unconverted estimates receive the editable default validity with an explicit migration event; review their dates if the shop used a different policy.
+**Billed hours** track labour charged to customers. They are not hours worked for payroll.
 
-## Company invoice and estimate design
+1. Open **Work → Employees → Record wages**, or choose **Record wages** from **+ New**. Enter the run date and reference once, then fill in the verified amounts for each employee being paid. Leave the other rows blank.
+2. Review gross and net pay, then post the run. If the whole run was already paid from one account on that date, select **Mark run paid when posting**. Otherwise, use **Employees → Wages → Mark run paid** after payment. This records one combined bank payment and clears **Wages payable** without recording wages as a second expense.
+3. After paying the CRA, open **Employees → Wages → Record payroll remittance**. Enter the payment date, bank account, and confirmation or bank reference. Enter the amounts actually paid for income tax, CPP/CPP2, and EI. Use **Fill outstanding amounts** only if those balances match your payment. Record payments to other organizations separately under **Other deductions**.
 
-Open **Settings & data → Customize printed pages** to choose a company-specific PNG/JPEG logo, accent color, Modern/Classic/Compact layout, logo position, headings, tagline and page footer. Logos are resized and embedded in the company file, so backups and exports preserve them even if the original image moves. Each company has an independent design.
+ShopLedger records payroll and remittances in the books. It does not calculate payroll deductions, send money, or file returns.
 
-The designer now has a live page preview next to its controls, drawn from the same page plan as the exported PDF. Changes to the layout, logo, colors, headings, field visibility, section order, text size (9–11 pt) and spacing (90–140%) update the sample immediately. Switch between invoice/estimate previews, zoom in, and navigate pages when wording runs onto additional pages. Modern uses a bold title/table band, shaded letterhead and a separate totals panel; Classic uses a centered document title, ruled letterhead and spacious rows; Compact uses a smaller header/font and tighter rows to fit more items. The preview creates no bookkeeping transactions and needs no external PDF viewer.
+## Banking, HST, and reports
 
-**Save design** applies the chosen appearance to newly generated documents. A PDF already opened or saved keeps its existing appearance; use Print / preview again to regenerate it.
+- Import bank transactions under **Daily operations → Imports & recovery**. In **Banking**, match lines to transactions already in the books rather than recording them again. Reconcile the account against your bank statement.
+- Use the profit and loss, balance sheet, trial balance, cash flow, and aging reports to review your books. Export reports and transaction details for your accountant.
+- ShopLedger prepares Ontario regular-method HST working papers for review. It does not file your HST return or certify compliance. Ask your accountant to review tax eligibility, opening balances, adjustments, and the difference between book depreciation and tax depreciation.
+- Posting to a closed accounting period is restricted. Where an override is available, it must be confirmed and is logged. Use credits or corrections for posted transactions rather than entering the same transaction again.
 
-Choose whether the customer or vehicle appears first, place job notes before items or after totals, and show or hide company phone/email, plate/VIN and odometer. Unit prices are optional. Add separate payment instructions for invoices and acceptance information for estimates. **Preview invoice PDF** and **Preview estimate PDF** open sample PDFs using unsaved changes without creating transactions; **Save design** applies the appearance to newly generated printed, saved and emailed PDFs, including regenerated older documents. Closing or discarding without saving keeps the saved design.
+## Imports and backups
 
-Zero-value discounts are omitted from both estimates and invoices; real discounts still print. Required document status, dates, customer/vehicle, tax, totals, and the original legal wording remain. Posted company/customer/vehicle/legal details stay snapshotted while the current company's design controls appearance. Multipage documents repeat the branded header and include page numbers; item tables repeat their headings across page breaks and totals stay together.
+**Daily operations → Imports & recovery** lets you preview how CSV columns will be imported. Check the preview before importing. Historical invoice imports expect one summary row per invoice and do not add those invoices to the live ledger. Verify opening balances separately.
 
-## Daily operations
+Local dated backups include receipts. An approved backup can be restored as a separate company without replacing your live books. Encrypted backups sent by email contain the database only, not the receipt files. Email is off by default. Keep an independent backup and check that it restores before you need it.
 
-- Customers, optional VINs/plates, multiple vehicles, odometer readings, inline customer/vehicle creation, and service history.
-- Drafts, estimates, acceptance/decline/expiry statuses, editable quotes, conversion to posted invoices, catalog items, saved service packages, parts markup, hidden billed hours, employee attribution, discounts, and exact-total price assistance using ordinary whole-cent tax rounding.
-- Manage employee names in **Settings & data → Billing & operations**. The invoice and estimate labor-line employee picker uses this roster; removing an employee keeps their name on previously saved documents. Employee attribution is for billed-hours reporting, not payroll or time-clock tracking.
-- **Print / preview** and email controls on invoice details. Create a PDF, open its exact preview, save a chosen copy, select a configured printer and copies, and submit a print job. Paid invoices serve as receipts. Posted print details snapshot customer, vehicle, shop, and footer information. Internal hours never print.
-- Multiple and partial customer payments, refundable deposits, taxable prepayments, application of funds, linked credit notes, customer refunds, optional cash rounding with a separate account, customer statements by date/vehicle, and reminder letters.
-- Supplier records, multi-line expenses with per-line tax eligibility, paid expenses and unpaid bills, partial bill payments, supplier credits and returns, application to another bill, supplier refunds, and automatically resized JPEG/PNG receipt attachments.
-- Recurring bill templates, automatic or manual generation, renewal dates and advance alerts, fixed-asset acquisition, and idempotent straight-line book depreciation.
-- Adjustable interest policies, invoice overrides, an annual rate compounded monthly, configurable grace/cutoff, proposed or automatically posted linked charges, logged edits/cancellations/waivers, and payments. Imported history is always exempt. Interest is disabled until explicitly enabled and approved in the policy screen. The first monthly charge is one month after due date plus grace.
+## Remote access
 
-## Books and reports
+Use **Settings & data → Remote access** on the shop computer:
 
-Separate sales, purchases, cash receipts, cash payments, and general journals feed one balanced general ledger. Posted corrections use reversals or credits. Company files use transactions and an optimistic revision check so a stale window cannot overwrite another window's saved changes. Closed-period posting requires an audited override.
+1. Set the remote password for `owner` and click **Start hosting**. Leave **Allow remote entry and posting** off for read-only access. Remote clients do not have every desktop feature.
+2. Create a separate invitation for each device. On Android, scan the QR code to fill in the IP address, port, and secret. For manual pairing, use **Copy secret key** and enter the IP address and port separately on the remote device. On desktop, use **Connect to ShopLedger Server**. Share the secret privately and the password separately.
+3. Sign in with the remote password. Invitations expire after 48 hours and can be used once. Revoke old or lost devices from the host’s **Remote access** screen.
 
-The chart of accounts supports new accounts and bank/card/loan balances, opening entries, accountant split journals, bank transfers, bank CSV review and matching, and statement reconciliation that cannot complete with a difference. Reconciled ledger entries cannot be selected twice.
+**Outside the shop:** Enable **Connect from outside the shop** before starting hosting. ShopLedger detects the connection’s public IPv4 address, but it does not configure the router or firewall. Forward the displayed TCP port to the shop computer and use an outside-address invitation. If your internet provider blocks incoming connections or uses shared addressing (CGNAT), use a private VPN instead. If the public address changes, restart hosting and re-pair off-site devices. QR pairing verifies the host’s certificate on the first connection. Manual pairing remembers the certificate it sees on the first connection, so enter an address you trust.
 
-Reports include monthly revenue/cost/profit/margin KPIs, outstanding customers, profit and loss across all expense accounts, full balance sheet, trial balance, cash flow, sales analyses, expenses, payment methods, aging, hidden billed hours, statements, price history, saved report views, and a year-end accountant package. Data exports contain CSV tables for the original records and all operational records, plus a complete JSON export.
+Hosting from the desktop stops when you close ShopLedger or switch companies. If a remote entry has not appeared on the shop desktop, use **Reload saved company records** when no editors are open. The older **Private network companion** in Daily operations is a separate, read-only tool for the local network. Do not expose its port to the internet.
 
-Ontario regular-method HST working papers include source sales and purchase totals, explicit adjustments, eligible ITCs, instalment/rebate inputs, remittance/refund entries, and saved reviewed-return snapshots. Tax remittances do not reduce reported sales tax. Effective-dated rates are frozen on invoices. Refundable deposits and taxable advance payments have distinct treatment; applying or refunding a taxable prepayment reverses its previously recognized HST without counting it twice.
+## Technical setup
 
-The HST screens are reviewable working papers, not a CRA filing service or a certification of legal/tax compliance. Your accountant should confirm the chart, opening balances, tax eligibility, adjustments, period reporting, and book-versus-tax depreciation. A mixed purchase's aggregate return is prorated across its expense accounts and ITC proportions; line-specific exceptions need a reviewed adjustment. Exact customer totals that cannot be reached using normal tax rounding are rejected. Lawyer-reviewed footer wording must be supplied by the business.
+### Build and test
 
-## Imports, backups, and connected features
+```sh
+cargo build --locked
+cargo run --locked
+cargo test --locked
+```
 
-**Daily operations → Imports & recovery** provides a CSV column-mapping preview for customers, items, accounts, historical invoices, opening receivables/payables, payments, and bank transactions. Historical invoices expect one summary row per invoice, do not enter the live ledger, and preserve memos; unclear vehicles are explicitly flagged. Exact import batches and bank matches are protected against duplicate posting. Validate your own QuickBooks exports and reconcile the opening trial balance before switching from the old books.
+For the provided offline environment, use `CARGO_HOME="$PWD/.cargo" cargo build --offline`. On Linux, integrations can use system SQLite, CUPS (`lp` and `lpstat`), `xdg-open`, `zenity`, `curl`, and `openssl`. Desktop remote pairing on Linux requires `secret-tool` and a working keyring. Windows uses Windows Credential Manager for saved credentials.
 
-Local dated backups include receipt files. A validated plain or encrypted database backup can be restored as a separate company, preserving the current company. Encrypted emailed backups contain the database only. Gmail uses an app password, with optional Windows Credential Manager or Linux OS-keyring storage; passwords are not saved in the business database. Monthly backup checks catch missed periods on startup and while the app stays open. Sending is explicit or requires the enabled schedule and saved credentials. No email is sent by default.
+`cargo run -- --screenshot shots/now.png` opens the app, captures a PNG, and exits. Tests do not send real email or print physical pages. Company data is under `data/`, with new companies under `data/companies/`. Font licences are in `assets/`.
 
-An optional private-network companion displays balances, customer/vehicle history, and invoice PDFs on a phone or another shop computer. It is **read-only**, uses a generated private access link, is off by default, and stops when the company switches or the app closes. Transaction entry is in the desktop application. Do not expose the local companion port to the public internet.
+### Manually managed remote hosts
 
-## Remote desktop client
+Keep the host state directory private, outside the company and web directories. Use mode `0700` on Unix or a private Windows ACL. Supply the password on standard input, not as a command-line argument or in shell history.
 
-ShopLedger's remote client and Android app connect to a host process over encrypted HTTPS. They do not expose the SQLite file directly; the host keeps the company file and `receipts/` on its own disk. Remote access supports invoice and estimate entry, estimate conversion, PDFs, supplier bills, payments, receipt uploads, Profit & Loss, line-price corrections, and encrypted backup downloads. It does not offer every local desktop function.
+```sh
+shopledger remote-host set-password /path/to/private-state owner
+shopledger remote-host check-local /path/to/private-state 8765 /path/to/company.sqlite
+shopledger remote-invite issue /path/to/private-state https://books.example.com "Home laptop"
+```
 
-**Direct access for desktop and Android:** open **Settings & data → Remote access**, set the remote password for `owner`, and click **Start hosting**. For off-site access, first select **Connect from outside the shop** — the router's public IPv4 address is detected automatically when hosting starts, so there is nothing to type — and forward the displayed TCP port to the shop computer's address and port. Allow that port through the shop computer's firewall. If your internet provider uses shared addressing (CGNAT) or blocks incoming connections, use a private VPN instead. No domain, proxy, or separately installed certificate is required.
+Replace `check-local` with `serve-local` to start the backend. Configure your HTTPS reverse proxy to forward to `http://127.0.0.1:8765`. Do not expose the backend port itself. For host-side TLS through a TCP tunnel, use `check-https` or `serve-https` and supply `<cert-chain.pem> <private-key.pem>` after the port. The certificate must be trusted and match the client’s hostname. Both modes bind only to loopback.
 
-Create a separate one-time invitation for each device. The host shows two ways to deliver the secret: scan the QR code with Android to fill the IP address, port and secret automatically, or use **Copy secret key** to email the key and have the person type the shop IP address and port on the device (the remote desktop client has the same IP/port/secret fields). Enter the password separately on the device. QR pairing pins the host certificate exactly; typed-address pairing pins the certificate seen on first connection and verifies it from then on. Subsequent sign-ins use the saved IP and port, the enrolled device key, and the password. Use an invitation for the address the device will actually connect to. If the public IP changes, restart the host and re-pair off-site devices.
+Start read-only. Add only the options you need after the company path: `--allow-invoices`, `--allow-bills` (also enables receipt uploads), `--allow-payments`, `--allow-corrections`, or `--allow-backups`. Write-enabled hosting requires verified restore points before sign-in and before writes. A configuration check does not test the remote network, certificate trust, or device keyring. Test with a sample company before enabling writes to live books.
 
-Select **Allow remote entry and posting** before starting to enable invoices, estimates, bills, payments and receipt uploads; leave it off for read-only access. The desktop-launched background process stops when ShopLedger closes or changes companies. Use **Reload saved company records** to refresh the desktop after remote entries.
+| Task | Command |
+| --- | --- |
+| List device and invitation IDs | `shopledger remote-invite list /path/to/private-state` |
+| Cancel an unused invitation | `shopledger remote-invite cancel /path/to/private-state <invitation-id>` |
+| Revoke a device | `shopledger remote-invite revoke /path/to/private-state <device-id>` |
+| List restore points | `shopledger remote-host list-points /path/to/private-state` |
+| Recover to a new directory | `shopledger remote-host recover-point /path/to/private-state <restore-point-filename> <new-directory>` |
+| Unpack an encrypted remote backup | `shopledger remote-backup-unpack <archive.slbackup> <new-directory>` |
 
-For existing reverse-proxy deployments or manually managed hosts, keep the host state directory outside the company and web directories and restrict it to the host account (mode `0700` on Unix; private ACL on Windows). On the host, run `shopledger remote-host set-password /path/to/private-state owner` and supply the remote password on standard input. Use hidden input or a password manager rather than a command-line argument or shell history.
-
-For an HTTPS reverse proxy on the shop computer, run `shopledger remote-host check-local /path/to/private-state 8765 /path/to/company.sqlite`. This only validates the inputs. Replace `check-local` with `serve-local` to run the loopback backend. Configure your proxy to terminate HTTPS at the hostname the client will use and forward requests to `http://127.0.0.1:8765`. Do not forward the backend port itself. If you prefer host-side TLS through a TCP tunnel, use `check-https` or `serve-https` with `<cert-chain.pem> <private-key.pem>` after the port. The certificate must be trusted by the client and match the hostname. Both host modes bind only to `127.0.0.1`.
-
-Start read-only and enable only the features you need. Append `--allow-invoices`, `--allow-bills`, `--allow-payments`, `--allow-corrections`, or `--allow-backups` after the company path. The bill flag also enables receipt uploads. Each successful write requires a local restore point before it is saved.
-
-Issue an invitation on the host: `shopledger remote-invite issue /path/to/private-state https://books.example.com "Home laptop"`. Keep the invitation private. In the home desktop app use **Settings → Remote access → Connect to another host** (or run `shopledger --remote`), enter the host IP address and port, paste the secret key (or a full invitation), and enter the remote credentials. On Android, scan the QR code from the desktop host or type the IP address and port and paste the secret key. Invitations expire after 48 hours and can be redeemed once. Later sign-ins use the stored device key and your password. On Linux, desktop pairing requires `secret-tool` and a working OS keyring. To revoke a device, use `shopledger remote-invite revoke /path/to/private-state <device-id>` on the host, or the Remote access screen in the desktop app.
-
-On the host, use `shopledger remote-invite list /path/to/private-state` to find IDs for canceling invitations or revoking devices. The list shows status and expiration but never prints invitation secrets or keys. Use `shopledger remote-host list-points /path/to/private-state` to find a restore-point filename for `recover-point`.
-
-On a write-enabled host, successful authentication creates a verified restore point before a session is issued. The host still creates a separate restore point before each write. If the sign-in backup fails, no session is issued. Read-only sign-ins do not require a restore point.
-
-Use a separate backup password for **Save an encrypted backup copy**. The archive contains the database and receipts, not the remote credentials or device registry. `shopledger remote-backup-unpack <archive.slbackup> <new-directory>` verifies and unpacks it with the backup password on standard input. For an automatic restore point, run `shopledger remote-host recover-point /path/to/private-state <restore-point-filename> <new-directory>` on the host. Verify the recovered `books.sqlite` and receipts before restarting the host on that path. The original live files are left intact. Keep an independent copy of important backups off the host.
-
-The HTTPS and accounting tests run on loopback with synthetic data. A configuration check does not verify DNS, certificate trust on the home computer, proxy routing, or its OS credential store. Verify those with a synthetic company before enabling writes on live books.
-
-## Environment and verification
-
-Build with `cargo build` and run with `cargo run`. The provided offline environment can use `CARGO_HOME="$PWD/.cargo" cargo build --offline`. Linux runtime integration uses system SQLite3, `lp`/`lpstat` (configured CUPS printing), `xdg-open` (PDF viewer), `zenity` (file chooser), `curl` (Gmail SMTP over TLS), `openssl` (password-protected backups), and optionally `secret-tool` (OS-keyring credentials). On Windows, saved credentials use Windows Credential Manager. Missing integrations report an error instead of claiming success.
-
-Run `cargo test` for bookkeeping scenarios, credit/deposit/prepayment tax flows, bill payments/returns, interest, depreciation, reconciliation, isolation of company files, stale-window protection, backups and restore, encryption, CSV import behavior, email MIME construction, print snapshots, archive protection, and rendering every workspace and operational dialog. Tests never send real emails or submit physical print jobs. A configured physical printer and the business's actual email credentials/exports are still needed for those external acceptance tests.
-
-`cargo run -- --screenshot shots/now.png` opens without requesting focus, draws about 120 frames, saves a PNG, and exits; screenshot windows stay below other windows on Windows. Craft Anything's rebuild check also validates the build and native screenshot output.
-
-Company registry and legacy sample data are under `data/`. New company books are under `data/companies/`; company-relative `receipts/`, `backups/`, and `exports/` folders hold related files. Font licences for DejaVu Sans and DejaVu Sans Mono are included in `assets/`.
+Use a separate password for an encrypted remote backup and provide it on standard input when unpacking. These archives include books and receipts, not remote credentials or device registrations. Check recovered books and receipts before pointing the host at them. Recovery leaves the original live files intact.
