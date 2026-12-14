@@ -4103,6 +4103,7 @@ impl ShopApp {
                     ui.label("Creates detailed CSV records, a complete JSON export, trial balance, and a PDF summary of profit, HST, and cash movements for the selected period.");
                     ui.add_space(8.);
                     ui.label(RichText::new("Export one piece").strong());
+                    ui.label(RichText::new("Trial balance").strong());
                     table_export(ui, "accountant-trial-balance", || {
                         let mut rows = vec![headers(["Account", "Type", "Debit", "Credit", "Through"])];
                         for (account, kind, balance) in self.d.trial_balance("0000", &self.to) {
@@ -4110,10 +4111,12 @@ impl ShopApp {
                         }
                         rows
                     });
+                    ui.label(RichText::new("Journal activity").strong());
                     table_export(ui, "accountant-journal", || {
                         let entries = self.d.journal.iter().enumerate().collect::<Vec<_>>();
                         journal_export_rows(&entries)
                     });
+                    ui.label(RichText::new("Cash flow").strong());
                     table_export(ui, "accountant-cash-flow", || {
                         let (operating, investing, financing) = self.d.cash_flow(&self.from, &self.to);
                         vec![
@@ -4123,6 +4126,7 @@ impl ShopApp {
                             vec![String::from("Financing"), decimal(financing), self.from.clone(), self.to.clone()],
                         ]
                     });
+                    ui.label(RichText::new("Bank reconciliations").strong());
                     table_export(ui, "accountant-bank-reconciliations", || {
                         let mut rows = vec![headers(["Account", "Statement date", "Opening", "Closing", "Cleared entries", "Reversed", "Reason"])];
                         for reconciliation in &self.d.ops.reconciliations {
@@ -4135,7 +4139,9 @@ impl ShopApp {
                         }
                         rows
                     });
+                    ui.label(RichText::new("HST working paper").strong());
                     self.export_hst_report(ui);
+                    ui.label(RichText::new("Balance sheet").strong());
                     self.export_balance_sheet(ui);
                     if primary(ui, "Create accountant package").clicked() {
                         self.save_accountant_package(true);
@@ -7947,6 +7953,32 @@ mod tests {
             run(&mut app, &mut |app, ui| {
                 app.extra_reports(ui);
             });
+        }
+        app.work.extra_report = 6;
+        let package = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 940.))),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    ScrollArea::both().show(ui, |ui| app.extra_reports(ui));
+                });
+            },
+        );
+        let package_text = package.shapes.iter().filter_map(|shape| match &shape.shape {
+            Shape::Text(text) => Some(text.galley.job.text.as_str()),
+            _ => None,
+        }).collect::<Vec<_>>();
+        for label in [
+            "Trial balance",
+            "Journal activity",
+            "Cash flow",
+            "Bank reconciliations",
+            "HST working paper",
+            "Balance sheet",
+        ] {
+            assert!(package_text.contains(&label), "missing accountant export label: {label}");
         }
         for tab in 0..=3 {
             app.work.bank_tab = tab;
