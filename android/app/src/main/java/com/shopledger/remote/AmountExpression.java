@@ -18,9 +18,10 @@ final class AmountExpression {
         BigDecimal result = parser.sum(0);
         parser.skipSpaces();
         if (parser.index != text.length()) throw new IllegalArgumentException();
-        long amount = result.movePointRight(2).setScale(0, RoundingMode.HALF_UP).longValueExact();
-        if (amount < -100_000_000_000L || amount > 100_000_000_000L) throw new IllegalArgumentException();
-        return amount;
+        BigDecimal magnitude = result.abs();
+        if (magnitude.compareTo(new BigDecimal("0.005")) < 0) return 0;
+        if (magnitude.compareTo(new BigDecimal("1000000000.005")) >= 0) throw new IllegalArgumentException();
+        return result.movePointRight(2).setScale(0, RoundingMode.HALF_UP).longValueExact();
     }
 
     private BigDecimal sum(int depth) {
@@ -45,6 +46,17 @@ final class AmountExpression {
         if (depth >= 32) throw new IllegalArgumentException();
         if (take('+')) return term(depth + 1);
         if (take('-')) return term(depth + 1).negate();
+        BigDecimal base = atom(depth);
+        if (!take('^')) return base;
+        // A signed term on the right makes powers right-associative and allows negative powers.
+        BigDecimal power = term(depth + 1);
+        if (power.abs().compareTo(BigDecimal.valueOf(999)) > 0 || power.stripTrailingZeros().scale() > 0) {
+            throw new IllegalArgumentException("Expected a whole-number exponent from -999 to 999.");
+        }
+        return base.pow(power.intValueExact(), PRECISION);
+    }
+
+    private BigDecimal atom(int depth) {
         if (take('(')) {
             BigDecimal value = sum(depth + 1);
             if (!take(')')) throw new IllegalArgumentException();

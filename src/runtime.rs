@@ -65,6 +65,8 @@ pub struct Companies {
     pub appearance: Appearance,
     #[serde(default)]
     pub overview: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub shortcuts: crate::ui::shortcuts::Bindings,
     #[serde(skip)]
     pub root: PathBuf,
 }
@@ -88,6 +90,7 @@ impl Companies {
                 }],
                 appearance: Appearance::default(),
                 overview: Default::default(),
+                shortcuts: Default::default(),
                 root: root.clone(),
             }
         };

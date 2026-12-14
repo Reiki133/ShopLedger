@@ -908,6 +908,10 @@ mod tests {
     fn employees_count_only_posted_labour_and_keep_unassigned_drilldown() {
         let mut data = Data::default();
         data.ops.employees = vec!["Avery".into(), "Sam".into()];
+        data.ops.employee_profiles.insert("Avery".into(), crate::ops::EmployeeProfile {
+            address: "123 Private Test Street".into(),
+            ..Default::default()
+        });
         let mut work = invoice(1, "2026-01-21", "Posted");
         let mut unassigned = work.lines[0].clone();
         unassigned.employee = " ".into();
@@ -919,6 +923,7 @@ mod tests {
         let roster = project(&data, "employees", "", 0);
         assert_eq!(amount(&roster, "Avery"), "2.50 h billed this month");
         assert_eq!(amount(&roster, "Sam"), "0.00 h billed this month");
+        assert!(!roster.to_string().contains("123 Private Test Street"));
         let queue = project(&data, "unassigned-labour", "", 0);
         assert_eq!(queue["rows"].as_array().unwrap().len(), 1);
         assert_eq!(queue["rows"][0]["target"], "document-1");

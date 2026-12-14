@@ -1,4 +1,5 @@
 use crate::{data::*, ops::*, pdf, runtime};
+use crate::date_picker::{date_edit, date_field};
 #[path = "table_export.rs"]
 mod spreadsheet;
 use spreadsheet::{decimal, headers, table_export};
@@ -19,6 +20,8 @@ use invoice_ui::WorkflowState;
 mod branding_ui;
 #[path = "navigation_ui.rs"]
 mod navigation_ui;
+#[path = "shortcuts.rs"]
+pub(crate) mod shortcuts;
 #[path = "popup_ui.rs"]
 mod popup_ui;
 use std::path::PathBuf;
@@ -240,7 +243,7 @@ fn set_labour_total(line: &mut EditLine, total_cents: i64) {
 
 fn has_arithmetic(text: &str) -> bool {
     let trimmed = text.trim();
-    if trimmed.chars().any(|c| matches!(c, '+' | '*' | '/' | 'x' | 'X' | '×' | '(')) {
+    if trimmed.chars().any(|c| matches!(c, '+' | '*' | '/' | 'x' | 'X' | '×' | '(' | '^')) {
         return true;
     }
     trimmed.chars().skip(1).any(|c| c == '-')
@@ -337,6 +340,7 @@ pub struct ShopApp {
     workspace_tab: usize,
     customer_tab: usize,
     settings_tab: usize,
+    shortcut_capture: Option<shortcuts::Action>,
     pending_workspace_close: bool,
     pending_workspace_close_dialog: String,
     brand_preview: branding_ui::PreviewState,
@@ -520,6 +524,7 @@ impl ShopApp {
             workspace_tab: 0,
             customer_tab: 0,
             settings_tab: 0,
+            shortcut_capture: None,
             pending_workspace_close: false,
             pending_workspace_close_dialog: String::new(),
             brand_preview: Default::default(),
@@ -2126,9 +2131,9 @@ impl ShopApp {
                         }
                     }
                 });
-            ui.add(TextEdit::singleline(&mut self.from).desired_width(100.));
+            date_edit(ui, &mut self.from, 100.);
             muted(ui, "to");
-            ui.add(TextEdit::singleline(&mut self.to).desired_width(100.));
+            date_edit(ui, &mut self.to, 100.);
             ui.label(RichText::new("CAD · accrual basis").size(12.).color(muted_color()));
         });
     }
@@ -2599,7 +2604,7 @@ impl ShopApp {
             });
         }
         ui.add_space(12.);
-        card().show(ui,|ui|{ui.label(RichText::new("Business information").size(18.).strong());field(ui,"Shop name",&mut self.settings.shop);field(ui,"Address",&mut self.settings.address);field(ui,"Phone",&mut self.settings.phone);field(ui,"Email",&mut self.settings.email);field(ui,"HST registration number",&mut self.settings.hst_number);ui.add_space(8.);ui.label(RichText::new(format!("Ontario HST · {:.2}% current rate (regular method)",self.d.tax_rate(&today()) as f64/100.)).strong());muted(ui,"The tax rate is stored on each invoice. Effective-dated rates are managed below and frozen on posted invoices.");ui.add_space(12.);ui.label("Lawyer-reviewed footer wording (prints verbatim)");ui.add(TextEdit::multiline(&mut self.settings.legal).desired_rows(4).desired_width(f32::INFINITY));ui.add_space(10.);field(ui,"Soft lock through (YYYY-MM-DD, or blank)",&mut self.settings.lock_date);if primary(ui,"Save settings").clicked(){if !self.settings.lock_date.is_empty()&&!date_valid(&self.settings.lock_date){self.error="Enter a valid lock date".into()}else{let s=self.settings.clone();self.commit(|d|{d.settings=s;d.log("Business settings updated");Ok(())});}}});
+        card().show(ui,|ui|{ui.label(RichText::new("Business information").size(18.).strong());field(ui,"Shop name",&mut self.settings.shop);field(ui,"Address",&mut self.settings.address);field(ui,"Phone",&mut self.settings.phone);field(ui,"Email",&mut self.settings.email);field(ui,"HST registration number",&mut self.settings.hst_number);ui.add_space(8.);ui.label(RichText::new(format!("Ontario HST · {:.2}% current rate (regular method)",self.d.tax_rate(&today()) as f64/100.)).strong());muted(ui,"The tax rate is stored on each invoice. Effective-dated rates are managed below and frozen on posted invoices.");ui.add_space(12.);ui.label("Lawyer-reviewed footer wording (prints verbatim)");ui.add(TextEdit::multiline(&mut self.settings.legal).desired_rows(4).desired_width(f32::INFINITY));ui.add_space(10.);date_field(ui,"Soft lock through (YYYY-MM-DD, or blank)",&mut self.settings.lock_date);if primary(ui,"Save settings").clicked(){if !self.settings.lock_date.is_empty()&&!date_valid(&self.settings.lock_date){self.error="Enter a valid lock date".into()}else{let s=self.settings.clone();self.commit(|d|{d.settings=s;d.log("Business settings updated");Ok(())});}}});
         ui.add_space(18.);
         card().show(ui, |ui| {
             ui.label(RichText::new("Backups & exports").size(18.).strong());
@@ -2630,8 +2635,8 @@ impl ShopApp {
     }
 
     fn settings_workspace(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            for (index, label) in ["Business & data", "Billing & operations", "Remote access"]
+        ui.horizontal_wrapped(|ui| {
+            for (index, label) in ["Business & data", "Billing & operations", "Remote access", "Keyboard shortcuts"]
                 .iter()
                 .enumerate()
             {
@@ -2646,6 +2651,8 @@ impl ShopApp {
         ui.add_space(12.);
         if self.settings_tab == 0 {
             self.settings(ui);
+        } else if self.settings_tab == 3 {
+            self.shortcut_settings(ui);
         } else if self.settings_tab == 2 {
             let archived = self.work.companies.current().is_some_and(|company| company.archived);
             self.desktop_host.show(ui, self.store.as_ref(), archived);
@@ -2846,7 +2853,7 @@ impl ShopApp {
             ui.colored_label(orange_color(), "The invoice keeps its number. Saving posts a linked correction credit memo and replacement under separate journal references. Existing payments stay on the invoice.");
             ui.horizontal_wrapped(|ui| {
                 ui.label("Correction date");
-                ui.add(TextEdit::singleline(&mut self.work.date).desired_width(110.));
+                 date_edit(ui, &mut self.work.date, 110.);
                 ui.label("Correction reason (optional)");
                 ui.add(TextEdit::singleline(&mut self.reason).desired_width(420.));
             });
@@ -3357,7 +3364,7 @@ impl ShopApp {
                             }
                         });
                     ui.label("Date");
-                    ui.add(TextEdit::singleline(&mut self.payment_date).desired_width(110.));
+                     date_edit(ui, &mut self.payment_date, 110.);
                 });
                 self.payment_account(ui);
                 field(ui, "Reference (optional)", &mut self.reference);
@@ -4087,7 +4094,7 @@ impl ShopApp {
                 | "item" | "new_package" | "prices" | "journal" | "branding" | "empty" | "vendor"
                 | "purchase_detail" | "companies" | "print" | "email" | "statement"
                 | "money" | "recurring" | "asset" | "transfer" | "bank_match"
-                | "interest_edit" | "tax_adjust" | "convert_estimate" | "renew_estimate"
+                | "interest_edit" | "tax_adjust" | "convert_estimate" | "renew_estimate" | "wages"
         )
     }
     pub(super) fn full_page_dialog(&mut self, ui: &mut Ui) {
@@ -4106,6 +4113,7 @@ impl ShopApp {
             "customer" => "Customer & vehicles",
             "vendor" => "Supplier",
             "expense" => "Record a purchase",
+            "wages" => "Record employee wages",
             "history" => "Vehicle service history",
             "vehicle_card" => "Vehicle card",
             "employee_card" => "Employee card",
@@ -4147,7 +4155,7 @@ impl ShopApp {
                         "invoice" | "customer" | "vendor" | "expense" | "item" | "new_package"
                             | "journal" | "branding" | "money" | "recurring" | "asset"
                             | "transfer" | "bank_match" | "interest_edit" | "tax_adjust"
-                            | "email" | "companies" | "convert_estimate" | "renew_estimate"
+                            | "email" | "companies" | "convert_estimate" | "renew_estimate" | "wages"
                     ) {
                         self.pending_workspace_close = true;
                         self.pending_workspace_close_dialog = mode.clone();
@@ -4224,6 +4232,7 @@ impl ShopApp {
                     "employee_card" => self.employee_card(ui),
                     "vendor" => self.vendor_form(ui),
                     "expense" => self.purchase_editor(ui),
+                    "wages" => self.wage_editor(ui),
                     "purchase_detail" => self.purchase_detail(ui),
                     "history" => self.history(ui),
                     "item" => self.item_editor(ui),
@@ -4699,33 +4708,22 @@ impl ShopApp {
                             badge(ui, "Sample business");
                         }
                         ui.menu_button(RichText::new("+  New").color(accent()).strong(), |ui| {
-                            if ui.button("Invoice").clicked() {
-                                self.preserve_document_editor();
-                                self.new_invoice();
+                            if ui.button("Record wages").clicked() {
+                                self.start_wages("");
                                 ui.close_menu();
                             }
-                            if ui.button("Estimate").clicked() {
-                                self.preserve_document_editor();
-                                self.new_invoice();
-                                self.estimate = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Purchase").clicked() {
-                                self.preserve_document_editor();
-                                self.new_expense();
-                                ui.close_menu();
-                            }
-                            if ui.button("Customer").clicked() {
-                                self.preserve_document_editor();
-                                self.new_customer();
-                                ui.close_menu();
-                            }
-                            if ui.button("Supplier").clicked() {
-                                self.preserve_document_editor();
-                                self.work.vendor = Vendor::default();
-                                self.workspace_tab = 0;
-                                self.dialog = "vendor".into();
-                                ui.close_menu();
+                            use shortcuts::Action;
+                            for (label, action) in [("Invoice", Action::Invoice), ("Estimate", Action::Estimate),
+                                ("Purchase", Action::Purchase), ("Customer", Action::Customer), ("Supplier", Action::Supplier)]
+                            {
+                                let mut button = Button::new(label);
+                                if let Some(chord) = action.binding(&self.work.companies.shortcuts) {
+                                    button = button.shortcut_text(chord.label());
+                                }
+                                if ui.add(button).clicked() {
+                                    self.start_shortcut_record(action);
+                                    ui.close_menu();
+                                }
                             }
                         });
                     });
@@ -5556,6 +5554,30 @@ mod tests {
         assert_eq!(app.page, 8);
     }
 
+    #[test]
+    fn invoice_calendar_selects_leap_day_and_updates_automatic_due_date() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        app.estimate = false;
+        app.invoice_customer = app.d.customers[0].id;
+        app.invoice_date = "2024-01-15".into();
+        app.due = app.d.customer_due_date(app.invoice_customer, &app.invoice_date);
+        app.flow.due_custom = false;
+        let mut frame = |events| ctx.run(RawInput {
+            events,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 600.))),
+            ..Default::default()
+        }, |ctx| {
+            CentralPanel::default().show(ctx, |ui| app.document_dates(ui));
+        });
+        click_catalog_button(&mut frame, "2024-01-15");
+        click_catalog_button(&mut frame, ">");
+        click_catalog_button(&mut frame, "29");
+        assert_eq!(app.invoice_date, "2024-02-29");
+        assert_eq!(app.due, app.d.customer_due_date(app.invoice_customer, &app.invoice_date));
+        assert!(!app.flow.due_custom);
+    }
+
     fn click_catalog_button(frame: &mut impl FnMut(Vec<Event>) -> FullOutput, label: &str) {
         frame(vec![]);
         let out = frame(vec![]);
@@ -5827,9 +5849,19 @@ mod tests {
         assert!(has("2.50 h") && has("INV-ALEX"));
         assert!(has("Monthly billed hours") && has("Jan 2026") && has("Feb 2026"));
         assert!(!has("Sam Test") && !has("INV-SAM"));
+        click_catalog_button(&mut |events| frame(&mut app, events), "Employment");
+        let output = frame(&mut app, vec![]);
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, Shape::Text(t) if t.galley.job.text == "Start date (YYYY-MM-DD)")
+        }));
         click_catalog_button(&mut |events| frame(&mut app, events), "Back to employees");
         assert!(app.dialog.is_empty());
         assert_eq!(app.page, 13);
+        click_catalog_button(&mut |events| frame(&mut app, events), "Alex Test");
+        let output = frame(&mut app, vec![]);
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, Shape::Text(t) if t.galley.job.text.contains("Monthly billed hours"))
+        }));
     }
 
     #[test]

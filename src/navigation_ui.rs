@@ -65,6 +65,7 @@ fn editing(view: &View) -> bool {
         "item",
         "new_package",
         "journal",
+        "wages",
         "vendor",
         "recurring",
         "asset",
@@ -934,7 +935,7 @@ impl ShopApp {
         page_name(self.page)
     }
     pub(super) fn preserve_document_editor(&mut self) {
-        if matches!(self.dialog.as_str(), "invoice" | "expense")
+        if matches!(self.dialog.as_str(), "invoice" | "expense" | "wages")
             || self.work.return_to == "invoice" && self.dialog == "customer"
         {
             self.new_tab(false);
@@ -1000,38 +1001,51 @@ impl ShopApp {
         self.nav.close = None;
     }
     pub(super) fn navigation_shortcuts(&mut self, ctx: &Context) {
-        let (new, close, next, back, forward, search, fullscreen) = ctx.input_mut(|i| {
-            (
-                i.consume_key(Modifiers::COMMAND, Key::T),
-                i.consume_key(Modifiers::COMMAND, Key::W),
-                i.consume_key(Modifiers::CTRL, Key::Tab),
-                i.consume_key(Modifiers::ALT, Key::ArrowLeft),
-                i.consume_key(Modifiers::ALT, Key::ArrowRight),
-                i.consume_key(Modifiers::COMMAND, Key::L),
-                i.consume_key(Modifiers::NONE, Key::F11),
-            )
-        });
-        if new {
+        use super::shortcuts::Action;
+        let Some(action) = self.shortcut_action(ctx) else { return };
+        if self.pending_workspace_close || self.nav.close.is_some() { return; }
+        match action {
+            Action::Invoice | Action::Estimate | Action::Purchase | Action::Customer | Action::Supplier => self.start_shortcut_record(action),
+            Action::Overview | Action::Invoices | Action::Employees => {
+                self.preserve_active_editor();
+                self.navigate_page(match action { Action::Overview => 0, Action::Invoices => 1, _ => 13 });
+            }
+            Action::NewTab => self.new_tab(false),
+            Action::CloseTab => self.close_tab(self.nav.active, false),
+            Action::NextTab if !self.nav.tabs.is_empty() => self.switch_tab((self.nav.active + 1) % self.nav.tabs.len()),
+            Action::Back => self.history_step(false),
+            Action::Forward => self.history_step(true),
+            Action::Search => ctx.memory_mut(|m| m.request_focus(Id::new("global_search"))),
+            Action::Fullscreen if !self.dialog.is_empty() => {
+                self.popup_fullscreen = !self.popup_fullscreen;
+                ctx.request_repaint();
+            }
+            Action::Print if self.selected != 0 => {
+                let selected = self.selected;
+                self.preserve_active_editor();
+                self.prepare_invoice_document(selected);
+            }
+            _ => {}
+        }
+    }
+    pub(super) fn preserve_active_editor(&mut self) {
+        if !self.dialog.is_empty() && editing(&self.capture_view()) {
             self.new_tab(false);
         }
-        if close {
-            self.close_tab(self.nav.active, false);
-        }
-        if next {
-            self.switch_tab((self.nav.active + 1) % self.nav.tabs.len());
-        }
-        if back {
-            self.history_step(false);
-        }
-        if forward {
-            self.history_step(true);
-        }
-        if search {
-            ctx.memory_mut(|m| m.request_focus(Id::new("global_search")));
-        }
-        if fullscreen && !self.dialog.is_empty() {
-            self.popup_fullscreen = !self.popup_fullscreen;
-            ctx.request_repaint();
+    }
+    pub(super) fn start_shortcut_record(&mut self, action: super::shortcuts::Action) {
+        use super::shortcuts::Action;
+        if self.pending_workspace_close || self.nav.close.is_some() { return; }
+        self.preserve_active_editor();
+        match action {
+            Action::Invoice | Action::Estimate => {
+                self.new_invoice();
+                self.estimate = action == Action::Estimate;
+            }
+            Action::Purchase => self.new_expense(),
+            Action::Customer => self.new_customer(),
+            Action::Supplier => self.new_supplier(),
+            _ => {}
         }
     }
     pub(super) fn navigation_bar(&mut self, ctx: &Context) {
@@ -1340,6 +1354,105 @@ impl ShopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_wage_entry_preserves_existing_editors() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        app.new_invoice();
+        app.note = "Unfinished invoice".into();
+        app.start_wages("");
+        assert_eq!(app.dialog, "wages");
+        assert_eq!(app.nav.tabs.len(), 2);
+        app.navigate_sidebar(13);
+        assert_eq!(app.nav.tabs.len(), 3);
+        app.switch_tab(1);
+        assert_eq!(app.dialog, "wages");
+        app.close_tab(1, false);
+        assert_eq!(app.nav.close, Some(1));
+        app.switch_tab(0);
+        assert_eq!(app.note, "Unfinished invoice");
+    }
+
+    #[test]
+    fn mouse_side_buttons_follow_only_the_active_tabs_history() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        app.ensure_navigation();
+        app.navigate_page(2);
+        app.new_tab(false);
+        let active = app.active_tab_id();
+        app.navigate_page(6);
+        let mut mouse = |button, pressed| {
+            let _ = ctx.run(RawInput {
+                events: vec![Event::PointerButton { pos: Pos2::new(20., 20.), button, pressed, modifiers: Modifiers::NONE }],
+                ..Default::default()
+            }, |ctx| app.navigation_shortcuts(ctx));
+            (app.page, app.active_tab_id())
+        };
+        assert_eq!(mouse(PointerButton::Extra1, true), (0, active));
+        assert_eq!(mouse(PointerButton::Extra1, false), (0, active));
+        assert_eq!(mouse(PointerButton::Extra2, true), (6, active));
+        assert_eq!(mouse(PointerButton::Extra2, false), (6, active));
+        app.switch_tab(0);
+        assert_eq!(app.page, 2);
+    }
+
+    fn shortcut_frame(app: &mut ShopApp, ctx: &Context, key: Key, modifiers: Modifiers) {
+        let _ = ctx.run(RawInput {
+            modifiers,
+            events: vec![Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }],
+            ..Default::default()
+        }, |ctx| app.navigation_shortcuts(ctx));
+        let _ = ctx.run(RawInput {
+            events: vec![Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers }],
+            ..Default::default()
+        }, |_| {});
+    }
+
+    #[test]
+    fn new_invoice_shortcut_preserves_open_bill_and_respects_close_confirmation() {
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        app.new_expense();
+        app.expense.memo = "Unfinished bill".into();
+        app.ensure_navigation();
+        app.pending_workspace_close = true;
+        shortcut_frame(&mut app, &ctx, Key::I, Modifiers::CTRL);
+        assert_eq!(app.dialog, "expense");
+        assert_eq!(app.nav.tabs.len(), 1);
+        app.pending_workspace_close = false;
+        shortcut_frame(&mut app, &ctx, Key::I, Modifiers::CTRL);
+        assert_eq!(app.dialog, "invoice");
+        assert_eq!(app.nav.tabs.len(), 2);
+        app.switch_tab(0);
+        assert_eq!(app.dialog, "expense");
+        assert_eq!(app.expense.memo, "Unfinished bill");
+    }
+
+    #[test]
+    fn shortcut_capture_blocks_conflicts_and_persists_the_new_binding() {
+        use super::super::shortcuts::Action;
+        let ctx = Context::default();
+        let mut app = ShopApp::from_context(&ctx, None);
+        app.page = 8;
+        app.settings_tab = 3;
+        app.ensure_navigation();
+        app.shortcut_capture = Some(Action::Estimate);
+        shortcut_frame(&mut app, &ctx, Key::I, Modifiers::CTRL);
+        assert_eq!(app.shortcut_capture, Some(Action::Estimate));
+        assert!(app.error.contains("New invoice"));
+        assert!(app.dialog.is_empty());
+        shortcut_frame(&mut app, &ctx, Key::E, Modifiers::CTRL | Modifiers::SHIFT);
+        assert_eq!(app.shortcut_capture, None);
+        assert!(app.dialog.is_empty());
+        app.work.companies = runtime::Companies::load(app.work.companies.root.clone()).unwrap();
+        shortcut_frame(&mut app, &ctx, Key::E, Modifiers::CTRL);
+        assert!(app.dialog.is_empty());
+        shortcut_frame(&mut app, &ctx, Key::E, Modifiers::CTRL | Modifiers::SHIFT);
+        assert_eq!(app.dialog, "invoice");
+        assert!(app.estimate);
+    }
 
     #[test]
     fn sidebar_keeps_incomplete_invoice_and_bill_in_their_original_tabs() {

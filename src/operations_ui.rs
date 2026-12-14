@@ -1,4 +1,32 @@
 use super::*;
+
+#[derive(Clone, Default)]
+struct WageDraft {
+    date: String,
+    reference: String,
+    rows: Vec<(String, [String; 8])>,
+    add_employee: String,
+    mark_paid: bool,
+    bank: String,
+}
+
+#[derive(Clone)]
+struct PayrollRemittanceDraft {
+    date: String,
+    bank: String,
+    confirmation: String,
+    other: bool,
+    amounts: [String; 4],
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum EmployeeTab {
+    #[default]
+    Roster,
+    UnassignedLabour,
+    BilledHours,
+    Wages,
+}
 use crate::{import as importer, runtime::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -67,6 +95,7 @@ pub(super) struct WorkState {
     pub action: String,
     allocation: Option<FundsApplication>,
     employee_card_name: String,
+    employee_card_tab: usize,
     pub amount: String,
     pub net: String,
     pub tax: String,
@@ -121,6 +150,7 @@ pub(super) struct WorkState {
     pub restore_confirm: bool,
     pub journal_lines: Vec<JournalEdit>,
     pub journal_date: String,
+    wages: WageDraft,
     pub extra_report: usize,
     pub report_name: String,
     pub new_account: String,
@@ -166,6 +196,7 @@ pub(super) struct WorkView {
     action: String,
     allocation: Option<FundsApplication>,
     employee_card_name: String,
+    employee_card_tab: usize,
     amount: String,
     net: String,
     tax: String,
@@ -214,6 +245,7 @@ pub(super) struct WorkView {
     restore_confirm: bool,
     journal_lines: Vec<JournalEdit>,
     journal_date: String,
+    wages: WageDraft,
     extra_report: usize,
     report_name: String,
     new_account: String,
@@ -270,6 +302,7 @@ impl WorkState {
             action: self.action.clone(),
             allocation: self.allocation.clone(),
             employee_card_name: self.employee_card_name.clone(),
+            employee_card_tab: self.employee_card_tab,
             amount: self.amount.clone(),
             net: self.net.clone(),
             tax: self.tax.clone(),
@@ -318,6 +351,7 @@ impl WorkState {
             restore_confirm: self.restore_confirm.clone(),
             journal_lines: self.journal_lines.clone(),
             journal_date: self.journal_date.clone(),
+            wages: self.wages.clone(),
             extra_report: self.extra_report.clone(),
             report_name: self.report_name.clone(),
             new_account: self.new_account.clone(),
@@ -358,6 +392,7 @@ impl WorkState {
         self.action = view.action.clone();
         self.allocation = view.allocation.clone();
         self.employee_card_name = view.employee_card_name.clone();
+        self.employee_card_tab = view.employee_card_tab;
         self.amount = view.amount.clone();
         self.net = view.net.clone();
         self.tax = view.tax.clone();
@@ -406,6 +441,7 @@ impl WorkState {
         self.restore_confirm = view.restore_confirm.clone();
         self.journal_lines = view.journal_lines.clone();
         self.journal_date = view.journal_date.clone();
+        self.wages = view.wages.clone();
         self.extra_report = view.extra_report.clone();
         self.report_name = view.report_name.clone();
         self.new_account = view.new_account.clone();
@@ -449,6 +485,7 @@ impl Default for WorkState {
             action: String::new(),
             allocation: None,
             employee_card_name: String::new(),
+            employee_card_tab: 0,
             amount: String::new(),
             net: String::new(),
             tax: String::new(),
@@ -520,6 +557,7 @@ impl Default for WorkState {
                 },
             ],
             journal_date: today(),
+            wages: WageDraft::default(),
             extra_report: 0,
             report_name: String::new(),
             new_account: String::new(),
@@ -586,9 +624,6 @@ impl ShopApp {
             if let Ok(mut d) = share.data.lock() {
                 *d = self.d.clone();
             }
-        }
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::P)) && self.selected != 0 {
-            self.prepare_invoice_document(self.selected);
         }
     }
     fn run_job(
@@ -1262,7 +1297,7 @@ impl ShopApp {
             muted(ui, &format!("You need available funds and an unpaid {document_kind} before you can apply anything."));
         }
         money_field(ui, "3. Amount to apply ($)", &mut self.work.amount);
-        field(ui, "Application date (YYYY-MM-DD)", &mut self.work.date);
+        date_field(ui, "Application date (YYYY-MM-DD)", &mut self.work.date);
         let amount = cents(&self.work.amount).ok().filter(|n| *n > 0 && *n <= maximum);
         if let Some((source, document)) = source.zip(document) {
             muted(ui, &format!("You can apply up to {}.", money(maximum)));
@@ -1540,7 +1575,7 @@ impl ShopApp {
         } else if self.work.action == "Customer deposit" {
             muted(ui,"A deposit is held as a liability until applied. Use Taxable prepayment for an advance payment for an agreed taxable supply.");
         }
-        field(ui, "Date (YYYY-MM-DD)", &mut self.work.date);
+        date_field(ui, "Date (YYYY-MM-DD)", &mut self.work.date);
         if self.work.action != "Credit invoice" && self.work.action != "Supplier return" {
             account_combo(ui, &self.d, &mut self.work.account, "money_account", true);
             ComboBox::from_id_salt("money_method")
@@ -1802,9 +1837,9 @@ impl ShopApp {
             return;
         }
         ui.horizontal(|ui| {
-            ui.add(TextEdit::singleline(&mut self.from).desired_width(110.));
+            date_edit(ui, &mut self.from, 110.);
             ui.label("to");
-            ui.add(TextEdit::singleline(&mut self.to).desired_width(110.));
+            date_edit(ui, &mut self.to, 110.);
             ui.checkbox(&mut self.work.reminder, "Reminder letter");
         });
         let vehicles = self
@@ -1974,13 +2009,11 @@ impl ShopApp {
             };
             muted(ui, &detail);
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Date");
             let previous_date = self.expense.date.clone();
             let automatic_due = self.d.vendor_due_date(&self.expense.vendor, &previous_date);
-            if ui
-                .add(TextEdit::singleline(&mut self.expense.date).desired_width(115.))
-                .changed()
+            if date_edit(ui, &mut self.expense.date, 115.)
                 && self.expense.due == automatic_due
             {
                 self.expense.due = self
@@ -1988,7 +2021,7 @@ impl ShopApp {
                     .vendor_due_date(&self.expense.vendor, &self.expense.date);
             }
             ui.label("Due");
-            ui.add(TextEdit::singleline(&mut self.expense.due).desired_width(115.));
+            date_edit(ui, &mut self.expense.due, 115.);
             ui.checkbox(&mut self.expense.paid, "Paid now");
         });
         if self.expense.paid {
@@ -2982,7 +3015,7 @@ impl ShopApp {
             &mut self.work.recurring.vehicle,
             "recurring_link",
         );
-        field(ui, "Next bill date", &mut self.work.recurring.next_date);
+        date_field(ui, "Next bill date", &mut self.work.recurring.next_date);
         money_drag(ui, "Amount before HST", &mut self.work.recurring.net);
         let r = &mut self.work.recurring;
         let calculated = date_valid(&r.next_date).then(|| tax(r.net, self.d.tax_rate(&r.next_date)));
@@ -3095,7 +3128,7 @@ impl ShopApp {
     pub(super) fn asset_form(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 600.);
         field(ui, "Asset name", &mut self.work.asset.name);
-        field(ui, "Acquisition date", &mut self.work.asset.date);
+        date_field(ui, "Acquisition date", &mut self.work.asset.date);
         money_drag(ui, "Cost before HST", &mut self.work.asset.cost);
         money_field(ui, "Eligible HST input tax credit ($)", &mut self.work.tax);
         money_drag(ui, "Residual value", &mut self.work.asset.residual);
@@ -3422,7 +3455,7 @@ impl ShopApp {
             true,
         );
         money_field(ui, "Amount ($)", &mut self.work.amount);
-        field(ui, "Date", &mut self.work.date);
+        date_field(ui, "Date", &mut self.work.date);
         field(ui, "Memo", &mut self.work.memo);
         if self.protect(&self.work.date) {
             ui.checkbox(&mut self.unlock, "Confirm locked-period transfer");
@@ -3573,7 +3606,7 @@ impl ShopApp {
                     money(last.closing)
                 ));
             }
-            field(ui, "Statement ending date", &mut self.work.reconc_date);
+            date_field(ui, "Statement ending date", &mut self.work.reconc_date);
             if let Some(last) = last {
                 report_row(ui, "Statement opening balance", last.closing, false);
             } else {
@@ -3715,7 +3748,7 @@ impl ShopApp {
             self.work.policy_approved = self.d.ops.interest_approved;
             self.work.policy_loaded = true;
         }
-        card().show(ui,|ui|{ui.label(RichText::new("Monthly interest policy").size(20.).strong());ui.checkbox(&mut self.work.policy_enabled,"Enable interest proposals");ui.checkbox(&mut self.work.policy_auto,"Automatically post proposed charges");ui.checkbox(&mut self.work.policy_approved,"I have approved the interest policy and customer wording with my adviser");field(ui,"Annual rate (%)",&mut self.settings.annual_rate);ui.add(DragValue::new(&mut self.settings.grace).range(0..=3650).suffix(" default grace days"));field(ui,"Only invoices dated on/after",&mut self.settings.cutoff);muted(ui,"First monthly charge is one month after the due date plus grace period; later posted charges compound monthly. Imported history never accrues. Individual invoice overrides are on invoice details.");if primary(ui,"Save policy and propose due charges").clicked(){let settings=self.settings.clone();let enabled=self.work.policy_enabled;let auto=self.work.policy_auto;let approved=self.work.policy_approved;self.commit(|d|{if !date_valid(&settings.cutoff)||cents(&settings.annual_rate)?<0||cents(&settings.annual_rate)?>6000{return Err("Check the cutoff and annual rate".into())}if enabled&&!approved{return Err("Review and approve the policy before enabling interest".into())}d.settings=settings;d.ops.interest_enabled=enabled;d.ops.interest_auto_post=auto;d.ops.interest_approved=approved;d.log("Interest policy updated");d.propose_interest(&today())?;Ok(())});}});
+        card().show(ui,|ui|{ui.label(RichText::new("Monthly interest policy").size(20.).strong());ui.checkbox(&mut self.work.policy_enabled,"Enable interest proposals");ui.checkbox(&mut self.work.policy_auto,"Automatically post proposed charges");ui.checkbox(&mut self.work.policy_approved,"I have approved the interest policy and customer wording with my adviser");field(ui,"Annual rate (%)",&mut self.settings.annual_rate);ui.add(DragValue::new(&mut self.settings.grace).range(0..=3650).suffix(" default grace days"));date_field(ui,"Only invoices dated on/after",&mut self.settings.cutoff);muted(ui,"First monthly charge is one month after the due date plus grace period; later posted charges compound monthly. Imported history never accrues. Individual invoice overrides are on invoice details.");if primary(ui,"Save policy and propose due charges").clicked(){let settings=self.settings.clone();let enabled=self.work.policy_enabled;let auto=self.work.policy_auto;let approved=self.work.policy_approved;self.commit(|d|{if !date_valid(&settings.cutoff)||cents(&settings.annual_rate)?<0||cents(&settings.annual_rate)?>6000{return Err("Check the cutoff and annual rate".into())}if enabled&&!approved{return Err("Review and approve the policy before enabling interest".into())}d.settings=settings;d.ops.interest_enabled=enabled;d.ops.interest_auto_post=auto;d.ops.interest_approved=approved;d.log("Interest policy updated");d.propose_interest(&today())?;Ok(())});}});
         ui.add_space(12.);
         table_export(ui, "interest-charges", || {
             let mut rows = export_header(&["Reference", "Invoice ID", "Date", "Amount", "Paid", "Status"]);
@@ -3807,7 +3840,7 @@ impl ShopApp {
     pub(super) fn journal_editor(&mut self, ui: &mut Ui) {
         self.popup_width(ui, 850.);
         muted(ui,"Balanced entries for your accountant. Customer/vendor subledgers must be adjusted through their own sales and purchasing workflows.");
-        field(ui, "Journal date", &mut self.work.journal_date);
+        date_field(ui, "Journal date", &mut self.work.journal_date);
         field(ui, "Memo / reason", &mut self.jmemo);
         let accounts = self
             .d
@@ -4405,7 +4438,7 @@ impl ShopApp {
                 );
             });
         money_field(ui, "Amount ($)", &mut self.work.amount);
-        field(ui, "Date", &mut self.work.date);
+        date_field(ui, "Date", &mut self.work.date);
         field(ui, "Reason and supporting reference", &mut self.work.memo);
         if primary(ui, "Post HST adjustment").clicked() {
             let n = cents(&self.work.amount);
@@ -4473,7 +4506,7 @@ impl ShopApp {
                     }
                 }
             });
-            field(
+            date_field(
                 ui,
                 "New books start / cutoff date",
                 &mut self.work.import_cutoff,
@@ -4864,31 +4897,318 @@ impl ShopApp {
             Err(e) => self.error = e,
         }
     }
-    pub(super) fn employees_workspace(&mut self, ui: &mut Ui) {
-        #[derive(Clone, Copy, Default, PartialEq)]
-        enum Tab {
-            #[default]
-            Roster,
-            UnassignedLabour,
-            BilledHours,
+    pub(super) fn start_wages(&mut self, employee: &str) {
+        if self.pending_workspace_close { return; }
+        self.preserve_active_editor();
+        self.sync_navigation();
+        let mut employees = self.d.ops.employees.clone();
+        if !employee.is_empty() {
+            employees.retain(|name| name != employee);
+            employees.insert(0, employee.into());
         }
+        self.work.wages = WageDraft {
+            date: today(), rows: employees.into_iter().map(|name| (name, Default::default())).collect(),
+            bank: self.d.ops.bank.clone(),
+            ..Default::default()
+        };
+        self.error.clear();
+        self.unlock = false;
+        self.dialog = "wages".into();
+    }
+
+    pub(super) fn wage_editor(&mut self, ui: &mut Ui) {
+        let draft = &mut self.work.wages;
+        muted(ui, "Enter verified payroll amounts for this run. Leave employees who are not being paid blank. This does not send money or calculate deductions.");
+        ui.horizontal_wrapped(|ui| {
+            ui.vertical(|ui| date_field(ui, "Journal date", &mut draft.date));
+            ui.vertical(|ui| {
+                ui.label("Payroll run reference");
+                ui.add(TextEdit::singleline(&mut draft.reference).desired_width(180.));
+            });
+        });
+        let mut rows = Vec::new();
+        let mut errors = Vec::new();
+        let mut totals = std::collections::BTreeMap::<String, i64>::new();
+        Grid::new("wage_run_rows").striped(true).show(ui, |ui| {
+            for heading in ["Employee", "Gross", "Tax withheld", "CPP/CPP2", "EI", "Other deducted", "Employer CPP/CPP2", "Employer EI", "Other employer", "Net pay"] {
+                ui.strong(heading);
+            }
+            ui.end_row();
+            for (name, inputs) in &mut draft.rows {
+                ui.label(name.as_str());
+                for text in &mut *inputs { money_edit(ui, text, 72.); }
+                if inputs.iter().all(|text| text.trim().is_empty()) {
+                    ui.label("");
+                } else {
+                    let mut amounts = [0; 8];
+                    let parsed = inputs.iter().zip(&mut amounts).try_for_each(|(text, amount)| {
+                        if !text.trim().is_empty() { *amount = cents(text).or_else(|err| eval_amount(text).ok_or(err))?; }
+                        Ok::<_, String>(())
+                    });
+                    match parsed.and_then(|()| self.d.wage_splits(amounts, None)) {
+                        Ok(splits) => {
+                            ui.label(money(amounts[0] - amounts[1..5].iter().sum::<i64>()));
+                            rows.push((name.clone(), amounts));
+                            for (account, amount) in splits { *totals.entry(account).or_default() += amount; }
+                        }
+                        Err(error) => {
+                            ui.colored_label(error_color(), "Check amounts");
+                            errors.push(format!("{name}: {error}"));
+                        }
+                    }
+                }
+                ui.end_row();
+            }
+        });
+        let available: Vec<_> = self.d.ops.employee_profiles.keys()
+            .filter(|name| !draft.rows.iter().any(|(existing, _)| existing == *name)).collect();
+        if !available.is_empty() {
+            ui.horizontal(|ui| {
+                ComboBox::from_id_salt("off_roster_wage").selected_text(if draft.add_employee.is_empty() { "Off-roster employee" } else { &draft.add_employee })
+                    .show_ui(ui, |ui| for name in available { ui.selectable_value(&mut draft.add_employee, name.clone(), name); });
+                if ui.add_enabled(!draft.add_employee.is_empty(), Button::new("Add employee")).clicked() {
+                    draft.rows.push((std::mem::take(&mut draft.add_employee), Default::default()));
+                }
+            });
+        }
+        for error in &errors { ui.colored_label(error_color(), error); }
+        if draft.rows.is_empty() { muted(ui, "Add employees to the roster before recording wages."); }
+        let net = -totals.get(WAGE_LIABILITIES[0]).copied().unwrap_or(0);
+        ui.checkbox(&mut draft.mark_paid, "Mark run paid when posting");
+        if draft.mark_paid {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Paid from");
+                ComboBox::from_id_salt("wage_paid_bank").selected_text(&draft.bank).show_ui(ui, |ui| {
+                    for account in self.d.ops.accounts.iter().filter(|a| a.active && a.cash && a.kind == "Asset") {
+                        ui.selectable_value(&mut draft.bank, account.name.clone(), &account.name);
+                    }
+                });
+            });
+            muted(ui, "Use only if the whole run was paid on the journal date. This records one combined bank payment; it does not send money.");
+            if !rows.is_empty() && net == 0 { muted(ui, "No net wages to pay. Uncheck this option to post the run."); }
+        }
+        if !rows.is_empty() {
+            ui.strong(format!("{} employees | Gross {} | Net {}", rows.len(), money(*totals.get(WAGE_EXPENSES[0]).unwrap_or(&0)), money(net)));
+            CollapsingHeader::new("Journal preview").show(ui, |ui| {
+                for (account, amount) in totals {
+                    ui.label(format!("{} {}  {account}", if amount > 0 { "Debit" } else { "Credit" }, money(amount.abs())));
+                }
+                if draft.mark_paid && net > 0 {
+                    ui.separator();
+                    ui.label(format!("Payment: Debit {}  {}", money(net), WAGE_LIABILITIES[0]));
+                    ui.label(format!("Payment: Credit {}  {}", money(net), draft.bank));
+                }
+            });
+        }
+        let (date, reference) = (draft.date.clone(), draft.reference.clone());
+        let paid_from = draft.mark_paid.then(|| draft.bank.clone());
+        let valid_payment = paid_from.as_ref().is_none_or(|bank| net > 0
+            && self.d.ops.accounts.iter().any(|a| &a.name == bank && a.active && a.cash && a.kind == "Asset"));
+        if self.protect(&date) {
+            ui.checkbox(&mut self.unlock, "Confirm posting in this closed period (logged)");
+        }
+        let label = if paid_from.is_some() { "Post and mark paid" } else { "Post payroll run" };
+        if ui.add_enabled(!self.pending_workspace_close && !rows.is_empty() && errors.is_empty() && date_valid(&date) && !reference.trim().is_empty() && valid_payment, Button::new(label)).clicked() {
+            self.commit(|d| d.record_wage_run(&date, &reference, &rows, paid_from.as_deref()));
+            if self.error.is_empty() {
+                self.work.wages = WageDraft::default();
+                self.dialog.clear();
+                self.navigate_page(13);
+                let id = Id::new(("employees_tab", &self.work.companies.active, self.active_tab_id()));
+                ui.data_mut(|data| data.insert_temp(id, EmployeeTab::Wages));
+                self.notice = if paid_from.is_some() { "Payroll run and bank payment recorded." }
+                    else { "Payroll run posted. Record payment once the employees have been paid." }.into();
+            }
+        }
+    }
+
+    fn wage_history(&mut self, ui: &mut Ui, employee: Option<&str>) {
+        let entries: std::collections::HashMap<_, _> = self.d.journal.iter().enumerate().map(|(index, entry)| (entry.reference.as_str(), (index, entry.date.as_str()))).collect();
+        let mut open = None;
+        let mut found = false;
+        let mut payment = None;
+        let mut seen = std::collections::HashSet::new();
+        for record in self.d.ops.wages.iter().rev().filter(|record| employee.is_none_or(|name| name == record.employee)) {
+            found = true;
+            if let Some(run) = &record.run {
+                if seen.insert(run) {
+                    let net: i64 = self.d.ops.wages.iter().filter(|row| row.run.as_ref() == Some(run)).map(|row| row.net).sum();
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(format!("Payroll run {} | Net {}", record.payroll_reference, money(net)));
+                        if let Some(reference) = &record.payment {
+                            ui.label("Paid");
+                            if let Some(&(index, date)) = entries.get(reference.as_str()) {
+                                if ui.link(format!("Payment {date}")).clicked() { open = Some(index); }
+                            }
+                        } else if net == 0 {
+                            ui.label("No net payment due");
+                        } else {
+                            ui.label("Unpaid");
+                        }
+                    });
+                    if employee.is_none() && record.payment.is_none() && net > 0 {
+                        let key = Id::new(("pay_wage_run", &self.work.companies.active, self.active_tab_id(), run));
+                        let (mut date, mut bank) = ui.data(|data| data.get_temp::<(String, String)>(key))
+                            .unwrap_or_else(|| (today(), self.d.ops.bank.clone()));
+                        ui.push_id(key, |ui| ui.horizontal_wrapped(|ui| {
+                            ui.label("Payment date");
+                            date_edit(ui, &mut date, 110.);
+                            ui.label("Paid from");
+                            ComboBox::from_id_salt("bank").selected_text(&bank).show_ui(ui, |ui| {
+                                for account in self.d.ops.accounts.iter().filter(|a| a.active && a.cash && a.kind == "Asset") {
+                                    ui.selectable_value(&mut bank, account.name.clone(), &account.name);
+                                }
+                            });
+                            if ui.button("Mark run paid").on_hover_text("Record payment already made. Does not send money.").clicked() {
+                                payment = Some((run.clone(), date.clone(), bank.clone()));
+                            }
+                        }));
+                        muted(ui, "Records one combined bank payment. Use after the entire run has been paid.");
+                        ui.data_mut(|data| data.insert_temp(key, (date, bank)));
+                    }
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                if let Some(&(index, date)) = entries.get(record.reference.as_str()) {
+                    if ui.link(&record.reference).clicked() { open = Some(index); }
+                    ui.label(date);
+                } else { ui.label(&record.reference); }
+                ui.label(format!("{} | {} | Gross {} | Net {}", record.employee, record.payroll_reference, money(record.gross), money(record.net)));
+            });
+        }
+        if !found { muted(ui, "No wages recorded yet."); }
+        if let Some((run, date, bank)) = payment {
+            self.unlock = false;
+            self.commit(|d| d.pay_wage_run(&run, &date, &bank));
+            if self.error.is_empty() { self.notice = "Payroll payment recorded against Wages payable".into(); }
+        }
+        if let Some(index) = open { self.open_journal_source(index); }
+    }
+
+    fn payroll_remittance(&mut self, ui: &mut Ui) {
+        let key = Id::new(("payroll_remittance", &self.work.companies.active, self.active_tab_id()));
+        let today = today();
+        let mut draft = ui.data(|data| data.get_temp::<PayrollRemittanceDraft>(key)).unwrap_or_else(|| PayrollRemittanceDraft {
+            date: today.clone(), bank: self.d.ops.bank.clone(), confirmation: String::new(), other: false, amounts: Default::default(),
+        });
+        let mut post = None;
+        let mut open = None;
+        card().show(ui, |ui| {
+            let current = self.d.payroll_balances(&today);
+            let display = |amount: i128| i64::try_from(amount).map(money).unwrap_or_else(|_| "Out of range".into());
+            ui.heading("Payroll liabilities");
+            ui.horizontal_wrapped(|ui| {
+                for (label, balance) in ["Income tax", "CPP / CPP2", "EI", "Other deductions"].into_iter().zip(current) {
+                    ui.label(format!("{label}: {}", display(balance)));
+                }
+            });
+            CollapsingHeader::new("Record payroll remittance").show(ui, |ui| {
+                muted(ui, "Record a payment already made. ShopLedger does not send money or determine the amount due to the CRA.");
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut draft.other, false, "CRA remittance");
+                    ui.selectable_value(&mut draft.other, true, "Other deductions");
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Payment date");
+                    date_edit(ui, &mut draft.date, 110.);
+                    ui.label("Paid from");
+                    ComboBox::from_id_salt("remittance_bank").selected_text(&draft.bank).show_ui(ui, |ui| {
+                        for account in self.d.ops.accounts.iter().filter(|a| a.active && a.cash && a.kind == "Asset") {
+                            ui.selectable_value(&mut draft.bank, account.name.clone(), &account.name);
+                        }
+                    });
+                });
+                field(ui, "Payment confirmation or bank reference", &mut draft.confirmation);
+                let valid_date = date_valid(&draft.date);
+                let balances = if valid_date { self.d.payroll_balances(&draft.date) } else { [0; 4] };
+                let indices = if draft.other { 3..4 } else { 0..3 };
+                if ui.add_enabled(valid_date && indices.clone().any(|i| balances[i] > 0), Button::new("Fill outstanding amounts")).clicked() {
+                    for i in indices.clone() {
+                        draft.amounts[i] = i64::try_from(balances[i]).ok().filter(|n| *n > 0).map(decimal).unwrap_or_default();
+                    }
+                }
+                muted(ui, "Balances include all postings through the payment date. Check the amounts against the actual payment, especially if it covers an earlier period.");
+                let mut amounts = [0; 4];
+                let mut valid = valid_date;
+                Grid::new("remittance_amounts").show(ui, |ui| {
+                    for label in ["Liability", "Balance on payment date", "Amount paid"] { ui.strong(label); }
+                    ui.end_row();
+                    for i in indices {
+                        ui.label(WAGE_LIABILITIES[i + 1]);
+                        ui.label(if valid_date { display(balances[i]) } else { "-".into() });
+                        let input = money_edit(ui, &mut draft.amounts[i], 100.);
+                        let text = draft.amounts[i].trim();
+                        if !text.is_empty() {
+                            match cents(text).or_else(|error| eval_amount(text).ok_or(error)) {
+                                Ok(amount) if amount >= 0 && (amount == 0 || i128::from(amount) <= balances[i]) => amounts[i] = amount,
+                                _ => { valid = false; input.on_hover_text("Enter an amount between zero and the outstanding balance."); }
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+                let total: i64 = amounts.iter().sum();
+                if valid_date && !valid { ui.colored_label(error_color(), "Check that each payment amount is between zero and the outstanding balance."); }
+                ui.strong(format!("Total payment: {}", money(total)));
+                if !draft.date.is_empty() && !self.d.settings.lock_date.is_empty() && draft.date <= self.d.settings.lock_date {
+                    valid = false;
+                    muted(ui, "The payment date is in a closed period.");
+                }
+                if ui.add_enabled(valid && total > 0 && !draft.confirmation.trim().is_empty(), Button::new("Record payment")).clicked() {
+                    post = Some(amounts);
+                }
+            });
+            if self.d.journal.iter().any(|entry| entry.reference.starts_with("PAYROLL-REM-")) {
+                CollapsingHeader::new("Remittance history").show(ui, |ui| {
+                    for (index, entry) in self.d.journal.iter().enumerate().rev().filter(|(_, entry)| entry.reference.starts_with("PAYROLL-REM-")) {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.link(&entry.reference).clicked() { open = Some(index); }
+                            ui.label(&entry.date);
+                            ui.label(&entry.memo);
+                        });
+                    }
+                });
+            }
+        });
+        if let Some(amounts) = post {
+            self.unlock = false;
+            self.commit(|d| d.remit_payroll(&draft.date, &draft.bank, &draft.confirmation, amounts).map(|_| ()));
+            if self.error.is_empty() {
+                draft.confirmation.clear();
+                draft.amounts = Default::default();
+                self.notice = "Payroll remittance recorded against the selected liabilities.".into();
+            }
+        }
+        ui.data_mut(|data| data.insert_temp(key, draft));
+        if let Some(index) = open { self.open_journal_source(index); }
+    }
+
+    pub(super) fn employees_workspace(&mut self, ui: &mut Ui) {
+        use EmployeeTab as Tab;
 
         self.header(
             ui,
             "Employees",
-            "Manage the roster, assign labour, and review billed hours. This is not time-clock or payroll tracking.",
+            "Manage the roster, review billed hours, and record verified wages separately from billed labour.",
             "",
         );
         let id = Id::new(("employees_tab", &self.work.companies.active, self.active_tab_id()));
         let mut tab = ui.data(|data| data.get_temp::<Tab>(id)).unwrap_or_default();
         ui.horizontal_wrapped(|ui| {
+            if primary(ui, "+ Record wages").clicked() { self.start_wages(""); }
             ui.selectable_value(&mut tab, Tab::Roster, "Roster");
             ui.selectable_value(&mut tab, Tab::UnassignedLabour, "Unassigned labour");
             ui.selectable_value(&mut tab, Tab::BilledHours, "Billed hours");
+            ui.selectable_value(&mut tab, Tab::Wages, "Wages");
         });
         ui.data_mut(|data| data.insert_temp(id, tab));
         ui.add_space(12.);
         match tab {
+            Tab::Wages => {
+                if self.dialog.is_empty() { self.payroll_remittance(ui); }
+                self.wage_history(ui, None);
+            }
             Tab::Roster => self.employee_roster(ui),
             Tab::UnassignedLabour => {
                 card().show(ui, |ui| self.unassigned_labour_queue(ui));
@@ -4949,6 +5269,27 @@ impl ShopApp {
             if self.d.ops.employees.is_empty() {
                 muted(ui, "No employees yet. Add one to make them available on labour lines.");
             }
+            let former: Vec<_> = self.d.ops.employee_profiles.keys()
+                .filter(|name| !self.d.ops.employees.contains(name) && crate::records::matches(&self.search, name))
+                .cloned().collect();
+            if !former.is_empty() {
+                CollapsingHeader::new("Off-roster profiles").show(ui, |ui| {
+                    for name in former {
+                        ui.horizontal_wrapped(|ui| {
+                            if customer_link(ui, &name, 15.).on_hover_text("Open employee card").clicked() {
+                                self.open_employee_card(&name);
+                            }
+                            if ui.small_button("Restore to roster").clicked() {
+                                self.commit(|d| {
+                                    d.ops.employees.push(name.clone());
+                                    d.log(format!("Employee restored to roster: {name}"));
+                                    Ok(())
+                                });
+                            }
+                        });
+                    }
+                });
+            }
         });
     }
 
@@ -4977,6 +5318,7 @@ impl ShopApp {
     pub(super) fn open_employee_card(&mut self, name: &str) {
         self.sync_navigation();
         self.work.employee_card_name = name.to_owned();
+        self.work.employee_card_tab = 0;
         self.dialog = "employee_card".into();
     }
 
@@ -4989,12 +5331,98 @@ impl ShopApp {
                 muted(ui, "Not on the current roster");
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            for (tab, label) in ["Billed Hours", "Contact", "Employment", "Emergency Contact", "Wages"].into_iter().enumerate() {
+                ui.selectable_value(&mut self.work.employee_card_tab, tab, label);
+            }
+        });
+        if self.work.employee_card_tab == 4 {
+            if (self.d.ops.employees.contains(&name) || self.d.ops.employee_profiles.contains_key(&name))
+                && primary(ui, "+ Record wages").clicked() { self.start_wages(&name); }
+            self.wage_history(ui, Some(&name));
+            return;
+        }
+        if self.work.employee_card_tab != 0 {
+            self.employee_profile_tab(ui, &name);
+            return;
+        }
         self.period_picker(ui);
         if !date_valid(&self.from) || !date_valid(&self.to) || self.from > self.to {
             ui.colored_label(orange_color(), "Choose a valid start and end date (YYYY-MM-DD).");
             return;
         }
         self.billed_hours_report(ui, Some(&name));
+    }
+
+    fn employee_profile_tab(&mut self, ui: &mut Ui, name: &str) {
+        if !self.d.ops.employees.iter().any(|employee| employee == name)
+            && !self.d.ops.employee_profiles.contains_key(name)
+        {
+            muted(ui, "Add this employee to the roster before recording HR details.");
+            return;
+        }
+        let key = Id::new(("employee_profile", self.active_tab_id(), &self.work.companies.active, name));
+        let saved = self.d.ops.employee_profiles.get(name).cloned().unwrap_or_default();
+        let mut draft = ui.data(|data| data.get_temp::<EmployeeProfile>(key)).unwrap_or_else(|| saved.clone());
+        let mut save = false;
+        let mut discard = false;
+        card().show(ui, |ui| {
+            muted(ui, "Optional HR details. Not shown in remote screens or reports. Company backups include these details.");
+            ui.scope(|ui| {
+                ui.set_max_width(520.);
+                match self.work.employee_card_tab {
+                    1 => {
+                        field(ui, "Email", &mut draft.email);
+                        field(ui, "Phone", &mut draft.phone);
+                        field(ui, "Street address", &mut draft.address);
+                        field(ui, "Unit / address line 2", &mut draft.address_extra);
+                        field(ui, "City", &mut draft.city);
+                        field(ui, "Province / territory", &mut draft.province);
+                        field(ui, "Postal code", &mut draft.postal_code);
+                    }
+                    2 => {
+                        field(ui, "Job title", &mut draft.job_title);
+                        field(ui, "Employment type (e.g. full-time, part-time)", &mut draft.employment_type);
+                        date_field(ui, "Start date (YYYY-MM-DD)", &mut draft.start_date);
+                        date_field(ui, "End date (YYYY-MM-DD)", &mut draft.end_date);
+                        muted(ui, "End date is for your records. It does not remove the employee from the roster.");
+                    }
+                    _ => {
+                        field(ui, "Contact name", &mut draft.emergency_name);
+                        field(ui, "Relationship", &mut draft.emergency_relationship);
+                        field(ui, "Contact phone", &mut draft.emergency_phone);
+                    }
+                }
+            });
+            if draft != saved {
+                ui.horizontal_wrapped(|ui| {
+                    save = primary(ui, "Save employee details").clicked();
+                    discard = ui.button("Discard unsaved details").clicked();
+                });
+            }
+        });
+        if save {
+            draft.start_date = draft.start_date.trim().to_owned();
+            draft.end_date = draft.end_date.trim().to_owned();
+            self.commit(|d| {
+                draft.validate()?;
+                if draft == EmployeeProfile::default() && d.ops.employees.iter().any(|employee| employee == name) {
+                    d.ops.employee_profiles.remove(name);
+                } else {
+                    d.ops.employee_profiles.insert(name.to_owned(), draft.clone());
+                }
+                d.log(format!("Employee details updated: {name}"));
+                Ok(())
+            });
+            discard = self.error.is_empty();
+        }
+        ui.data_mut(|data| {
+            if discard || draft == saved {
+                data.remove::<EmployeeProfile>(key);
+            } else {
+                data.insert_temp(key, draft);
+            }
+        });
     }
 
     fn unassigned_labour_queue(&mut self, ui: &mut Ui) {
@@ -5073,8 +5501,11 @@ impl ShopApp {
             {
                 return Err("That employee is already in the list".into());
             }
-            d.ops.employees.push(name.clone());
+            if d.ops.employee_profiles.keys().any(|saved| saved.eq_ignore_ascii_case(&name)) {
+                return Err("An off-roster profile already uses this name. Restore it only if this is the same employee.".into());
+            }
             d.log(format!("Employee added · {name}"));
+            d.ops.employees.push(name);
             Ok(())
         });
         if self.error.is_empty() {
@@ -5265,7 +5696,7 @@ impl ShopApp {
                 ui.label(format!("{} · {:.2}%", r.date, r.bps as f64 / 100.));
             }
             ui.horizontal(|ui| {
-                ui.add(TextEdit::singleline(&mut self.work.rate_date).desired_width(110.));
+                date_edit(ui, &mut self.work.rate_date, 110.);
                 ui.add(TextEdit::singleline(&mut self.work.rate).desired_width(90.));
                 if ui.button("Save effective rate").clicked() {
                     let date = self.work.rate_date.clone();
@@ -5294,7 +5725,7 @@ impl ShopApp {
             muted(ui, "Set non-customer/vendor opening balances here. Import customer and supplier opening balances in Imports & recovery.");
             account_combo(ui, &self.d, &mut self.work.category, "opening_account", false);
             money_field(ui, "Signed opening balance ($): debit positive, credit negative", &mut self.work.amount);
-            field(ui, "Opening date", &mut self.work.date);
+            date_field(ui, "Opening date", &mut self.work.date);
             field(ui, "Opening balance reference", &mut self.work.memo);
             if ui.button("Post opening balance against opening equity").clicked() {
                 let account = self.work.category.clone();

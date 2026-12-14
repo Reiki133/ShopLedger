@@ -6,6 +6,7 @@ mod ops;
 mod pdf;
 mod records;
 mod remote_backup;
+mod date_picker;
 mod remote_client;
 mod remote_invites;
 mod remote_host;

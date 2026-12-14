@@ -1,6 +1,7 @@
 use crate::remote_host::{RecordBillLine, BILL_LINE_LIMIT, BILL_NET_LIMIT};
 use crate::{
     data::{cents, date_valid, money, today},
+    date_picker::{date_edit, date_edit_hint},
     remote_host::{
         login_message, BillDetail, BillOptions, CompanyOverview, ConvertEstimate, CorrectPrice,
         DocumentDetail, InvoiceInput, InvoiceInputLine, InvoiceOptions, NewCustomer, RecordBill,
@@ -664,17 +665,13 @@ impl InvoiceForm {
             });
         ui.horizontal_wrapped(|ui| {
             ui.label("Document date");
-            ui.add(TextEdit::singleline(&mut self.date).desired_width(95.));
+            date_edit(ui, &mut self.date, 95.);
             if self.estimate {
                 ui.label("Uses the company's default estimate validity");
                 return;
             }
             ui.label("Due date");
-            ui.add(
-                TextEdit::singleline(&mut self.due)
-                    .hint_text("Customer terms")
-                    .desired_width(110.),
-            );
+            date_edit_hint(ui, &mut self.due, 110., "Customer terms");
         });
         let mut remove = None;
         for (index, row) in self.lines.iter_mut().enumerate() {
@@ -826,13 +823,9 @@ impl BillForm {
         );
         ui.horizontal_wrapped(|ui| {
             ui.label("Bill date");
-            ui.add(TextEdit::singleline(&mut self.date).desired_width(95.));
+            date_edit(ui, &mut self.date, 95.);
             ui.label("Due date");
-            ui.add(
-                TextEdit::singleline(&mut self.due)
-                    .hint_text("Supplier terms")
-                    .desired_width(115.),
-            );
+            date_edit_hint(ui, &mut self.due, 115., "Supplier terms");
         });
         let mut remove = None;
         let can_remove = self.lines.len() > 1;
@@ -1698,9 +1691,7 @@ impl RemoteApp {
                                 ui.label("Amount");
                                 ui.add(TextEdit::singleline(&mut form.amount).desired_width(85.));
                                 ui.label("Date");
-                                ui.add(
-                                    TextEdit::singleline(&mut form.request.date).desired_width(95.),
-                                );
+                                date_edit(ui, &mut form.request.date, 95.);
                                 egui::ComboBox::from_id_salt("remote_payment_method")
                                     .selected_text(&form.request.method)
                                     .show_ui(ui, |ui| {
@@ -1988,9 +1979,9 @@ impl RemoteApp {
                 .show(ctx, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("From");
-                        ui.add(TextEdit::singleline(&mut self.report_from).desired_width(100.));
+                         date_edit(ui, &mut self.report_from, 100.);
                         ui.label("To");
-                        ui.add(TextEdit::singleline(&mut self.report_to).desired_width(100.));
+                         date_edit(ui, &mut self.report_to, 100.);
                         let valid = date_valid(&self.report_from)
                             && date_valid(&self.report_to)
                             && self.report_from <= self.report_to;
@@ -2119,10 +2110,7 @@ impl RemoteApp {
                                                 .desired_width(85.),
                                         );
                                         ui.label("Date");
-                                        ui.add(
-                                            TextEdit::singleline(&mut self.bill_payment_date)
-                                                .desired_width(100.),
-                                        );
+                                        date_edit(ui, &mut self.bill_payment_date, 100.);
                                     });
                                     let amount = cents(&self.bill_payment_amount)
                                         .ok()

@@ -320,6 +320,55 @@ pub struct InvoiceMessage {
 const RETORQUE_REMINDER: &str =
     "Please return to the shop after driving 100 km to have your wheel lug nuts retorqued.";
 
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EmployeeProfile {
+    pub email: String,
+    pub phone: String,
+    pub address: String,
+    pub address_extra: String,
+    pub city: String,
+    pub province: String,
+    pub postal_code: String,
+    pub job_title: String,
+    pub employment_type: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub emergency_name: String,
+    pub emergency_relationship: String,
+    pub emergency_phone: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct WageRecord {
+    pub employee: String,
+    pub reference: String,
+    pub payroll_reference: String,
+    pub gross: i64,
+    pub net: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment: Option<String>,
+}
+
+pub(crate) const WAGE_LIABILITIES: [&str; 5] = ["Wages payable", "Payroll income tax payable", "CPP payable", "EI payable", "Other payroll deductions payable"];
+pub(crate) const WAGE_EXPENSES: [&str; 2] = ["Wages and salaries", "Employer payroll contributions"];
+
+impl EmployeeProfile {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        for (label, date) in [("Start date", &self.start_date), ("End date", &self.end_date)] {
+            if !date.is_empty() && !date_valid(date) {
+                return Err(format!("{label} must be a valid date (YYYY-MM-DD)."));
+            }
+        }
+        if !self.start_date.is_empty() && !self.end_date.is_empty() && self.end_date < self.start_date {
+            return Err("End date cannot be before start date.".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Operations {
@@ -338,6 +387,10 @@ pub struct Operations {
     renamed_chart_defaults: BTreeSet<String>,
     pub vendors: Vec<Vendor>,
     pub employees: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub employee_profiles: BTreeMap<String, EmployeeProfile>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) wages: Vec<WageRecord>,
     pub payment_terms: Vec<PaymentTerms>,
     pub default_customer_terms_id: Option<u64>,
     pub default_vendor_terms_id: Option<u64>,
@@ -401,6 +454,8 @@ impl Default for Operations {
             renamed_chart_defaults: BTreeSet::new(),
             vendors: vec![],
             employees: vec![],
+            employee_profiles: BTreeMap::new(),
+            wages: vec![],
             payment_terms: default_payment_terms(),
             // Normalize maps the legacy numeric default into these selectors.
             default_customer_terms_id: None,
@@ -478,6 +533,7 @@ mod tests {
             serde_json::from_str("{}").expect("default operations should deserialize");
 
         assert!(operations.employees.is_empty());
+        assert!(operations.employee_profiles.is_empty());
     }
 
     #[test]
@@ -493,6 +549,126 @@ mod tests {
             loaded.employees,
             vec!["Ari".to_string(), "Riley".to_string()]
         );
+    }
+
+    #[test]
+    fn employee_profile_round_trips_and_rejects_invalid_dates() {
+        let mut operations = Operations::default();
+        let mut profile = super::EmployeeProfile {
+            address: "123 Test Street".into(),
+            start_date: "2024-02-29".into(),
+            emergency_phone: "555-0101".into(),
+            ..Default::default()
+        };
+        assert!(profile.validate().is_ok());
+        operations.employee_profiles.insert("Ari".into(), profile.clone());
+        let loaded: Operations = serde_json::from_value(serde_json::to_value(operations).unwrap()).unwrap();
+        assert!(loaded.employee_profiles["Ari"] == profile);
+        profile.end_date = "2025-02-29".into();
+        assert!(profile.validate().is_err());
+        profile.end_date = "2024-02-28".into();
+        assert!(profile.validate().is_err());
+    }
+
+    #[test]
+    fn wages_balance_and_reject_duplicate_or_locked_postings() {
+        let mut data = Data::default();
+        data.ops.employees.push("Ari".into());
+        let amounts = [100_000, 15_000, 5_000, 2_000, 1_000, 5_000, 2_800, 1_200];
+        let reference = data.record_wages("Ari", "2026-12-11", "Run 24", amounts, Some("Bank account")).unwrap();
+        let entry = data.journal.last().unwrap();
+        assert_eq!(entry.reference, reference);
+        assert_eq!(entry.splits, [
+            ("Wages and salaries".into(), 100_000), ("Employer payroll contributions".into(), 9_000),
+            ("Bank account".into(), -77_000), ("Payroll income tax payable".into(), -15_000),
+            ("CPP payable".into(), -10_000), ("EI payable".into(), -4_800),
+            ("Other payroll deductions payable".into(), -2_200),
+        ]);
+        assert_eq!(data.ops.wages[0].net, 77_000);
+        assert!(data.record_wages("Ari", "2026-12-11", "run 24", amounts, None).is_err());
+        assert!(data.wage_splits([100, 101, 0, 0, 0, 0, 0, 0], None).is_err());
+        assert!(data.wage_splits(amounts, Some("Credit card")).is_err());
+        data.settings.lock_date = "2026-12-12".into();
+        assert!(data.record_wages("Ari", "2026-12-12", "Run 25", amounts, None).is_err());
+        assert_eq!(data.journal.len(), 1);
+        assert_eq!(data.ops.wages.len(), 1);
+        data.record_wages("Ari", "2026-12-13", "Run 25", amounts, None).unwrap();
+        assert!(data.journal.last().unwrap().splits.contains(&("Wages payable".into(), -77_000)));
+    }
+
+    #[test]
+    fn payroll_remittance_clears_only_the_paid_liabilities() {
+        let mut data = Data::default();
+        data.ops.employees.push("Ari".into());
+        let amounts = [100_000, 15_000, 5_000, 2_000, 1_000, 5_000, 2_800, 1_200];
+        data.record_wage_run("2026-12-11", "Run 24", &[("Ari".into(), amounts)], None).unwrap();
+        assert_eq!(data.payroll_balances("2026-12-10"), [0; 4]);
+        assert_eq!(data.payroll_balances("2026-12-11"), [15_000, 10_000, 4_800, 2_200]);
+        assert!(data.remit_payroll("2026-12-11", "Bank account", "Mix", [1, 0, 0, 1]).is_err());
+        assert!(data.remit_payroll("2026-12-11", "Bank account", "Excess", [0, 10_001, 0, 0]).is_err());
+        data.settings.lock_date = "2026-12-11".into();
+        assert!(data.remit_payroll("2026-12-11", "Bank account", "Locked", [1, 0, 0, 0]).is_err());
+        assert_eq!(data.journal.len(), 1);
+
+        data.remit_payroll("2026-12-12", "Bank account", "CRA-123", [12_000, 10_000, 4_800, 0]).unwrap();
+        assert_eq!(data.payroll_balances("2026-12-12"), [3_000, 0, 0, 2_200]);
+        assert_eq!(data.journal.last().unwrap().splits, [
+            ("Payroll income tax payable".into(), 12_000), ("CPP payable".into(), 10_000),
+            ("EI payable".into(), 4_800), ("Bank account".into(), -26_800),
+        ]);
+        assert!(data.remit_payroll("2026-12-13", "Bank account", "cra-123", [1, 0, 0, 0]).is_err());
+        data.remit_payroll("2026-12-13", "Bank account", "Benefits-123", [0, 0, 0, 2_200]).unwrap();
+        assert_eq!(data.payroll_balances("2026-12-13"), [3_000, 0, 0, 0]);
+        assert!(data.ops.wages[0].payment.is_none());
+    }
+
+    #[test]
+    fn payroll_run_can_post_and_mark_paid_atomically() {
+        let mut data = Data::default();
+        data.ops.employees = vec!["Ari".into(), "Sam".into()];
+        let rows = [("Ari".into(), [10_000, 1_000, 0, 0, 0, 0, 0, 0]),
+            ("Sam".into(), [20_000, 2_000, 0, 0, 0, 0, 0, 0])];
+        let before = (data.next, data.audit.len());
+        let date = "2026-12-11";
+        assert!(data.record_wage_run(date, "Run 24", &rows, Some("Credit card")).is_err());
+        assert!(data.journal.is_empty() && data.ops.wages.is_empty());
+        assert_eq!(before, (data.next, data.audit.len()));
+
+        data.record_wage_run(date, "Run 24", &rows, Some("Bank account")).unwrap();
+        assert_eq!(data.journal.len(), 3);
+        let payment = &data.journal[2];
+        assert_eq!(payment.date, date);
+        assert_eq!(payment.splits, [("Wages payable".into(), 27_000), ("Bank account".into(), -27_000)]);
+        assert_eq!(data.ops.wages.len(), 2);
+        assert!(data.ops.wages.iter().all(|row| row.payment.as_deref() == Some(payment.reference.as_str())));
+    }
+
+    #[test]
+    fn payroll_run_posts_atomically_and_pays_net_once() {
+        let mut data = Data::default();
+        data.ops.employees = vec!["Ari".into(), "Sam".into()];
+        let amounts = [100_000, 15_000, 5_000, 2_000, 1_000, 5_000, 2_800, 1_200];
+        let before = (data.next, data.audit.len());
+        let invalid = [("Ari".into(), amounts), ("Sam".into(), [0; 8])];
+        assert!(data.record_wage_run("2026-12-11", "Run 24", &invalid, None).is_err());
+        assert!(data.journal.is_empty() && data.ops.wages.is_empty());
+        assert_eq!(before, (data.next, data.audit.len()));
+
+        let rows = [("Ari".into(), amounts), ("Sam".into(), [20_000, 2_000, 0, 0, 0, 0, 0, 0])];
+        data.record_wage_run("2026-12-11", "Run 24", &rows, None).unwrap();
+        assert!(data.record_wage_run("2026-12-11", "run 24", &rows, None).is_err());
+        let run = data.ops.wages[0].run.clone().unwrap();
+        assert_eq!(data.ops.wages[1].run.as_ref(), Some(&run));
+        assert!(data.pay_wage_run(&run, "2026-12-10", "Bank account").is_err());
+        assert!(data.pay_wage_run(&run, "2026-12-11", "Credit card").is_err());
+        data.settings.lock_date = "2026-12-11".into();
+        assert!(data.pay_wage_run(&run, "2026-12-11", "Bank account").is_err());
+        assert_eq!(data.journal.len(), 2);
+        data.pay_wage_run(&run, "2026-12-12", "Bank account").unwrap();
+        assert_eq!(data.journal.last().unwrap().splits, [("Wages payable".into(), 95_000), ("Bank account".into(), -95_000)]);
+        assert!(data.ops.wages.iter().all(|row| row.payment.as_deref() == Some(data.journal[2].reference.as_str())));
+        assert!(data.pay_wage_run(&run, "2026-12-12", "Bank account").is_err());
+        assert_eq!(data.journal.len(), 3);
     }
 
     fn posted_labour_fixture() -> Data {
@@ -843,6 +1019,7 @@ pub fn standard_accounts() -> Vec<Account> {
                 "Customer credits",
                 "Loan payable",
                 "Credit card",
+                WAGE_LIABILITIES[0], WAGE_LIABILITIES[1], WAGE_LIABILITIES[2], WAGE_LIABILITIES[3], WAGE_LIABILITIES[4],
             ],
             false,
         ),
@@ -880,6 +1057,7 @@ pub fn standard_accounts() -> Vec<Account> {
                 "Cash rounding",
                 "Depreciation",
                 "Tax adjustments",
+                WAGE_EXPENSES[0], WAGE_EXPENSES[1],
             ],
             false,
         ),
@@ -1067,6 +1245,7 @@ impl Data {
     }
 
     pub fn chart_name_is_fixed(name: &str) -> bool {
+        if WAGE_LIABILITIES.contains(&name) || WAGE_EXPENSES.contains(&name) { return true; }
         // These names are identifiers in automatic postings or cash-flow logic.
         matches!(name,
             "Bank account" | "Cash on hand" | "Accounts receivable" | "Accounts payable"
@@ -1467,6 +1646,7 @@ impl Data {
         if self.ops.accounts.iter().any(|x| {
             x.name == a
                 && x.active
+                && !WAGE_LIABILITIES.contains(&a)
                 && (x.cash
                     || x.kind == "Liability"
                         && ![
@@ -2401,6 +2581,169 @@ impl Data {
             }
         }
     }
+    pub(crate) fn wage_splits(&self, amounts: [i64; 8], bank: Option<&str>) -> Result<Vec<(String, i64)>, String> {
+        let [gross, tax, cpp, ei, other, employer_cpp, employer_ei, other_employer] = amounts;
+        valid_amount(gross)?;
+        if amounts.iter().any(|amount| !(0..=100_000_000_000).contains(amount)) {
+            return Err("Payroll amounts must be nonnegative and within the supported range.".into());
+        }
+        let net = gross - tax - cpp - ei - other;
+        if net < 0 { return Err("Employee deductions cannot exceed gross wages.".into()); }
+        let mut splits = Vec::new();
+        for (account, kind, cash, amount) in [
+            (WAGE_EXPENSES[0], "Expense", false, gross),
+            (WAGE_EXPENSES[1], "Expense", false, employer_cpp + employer_ei + other_employer),
+            (bank.unwrap_or(WAGE_LIABILITIES[0]), if bank.is_some() { "Asset" } else { "Liability" }, bank.is_some(), -net),
+            (WAGE_LIABILITIES[1], "Liability", false, -tax),
+            (WAGE_LIABILITIES[2], "Liability", false, -cpp - employer_cpp),
+            (WAGE_LIABILITIES[3], "Liability", false, -ei - employer_ei),
+            (WAGE_LIABILITIES[4], "Liability", false, -other - other_employer),
+        ] {
+            if amount == 0 { continue; }
+            if !self.ops.accounts.iter().any(|a| a.name == account && a.active && a.kind == kind && a.cash == cash) {
+                return Err(format!("Choose or enable an active {kind} account for {account}."));
+            }
+            splits.push((account.into(), amount));
+        }
+        Ok(splits)
+    }
+
+    pub(crate) fn record_wages(&mut self, employee: &str, date: &str, payroll_reference: &str, amounts: [i64; 8], bank: Option<&str>) -> Result<String, String> {
+        if !self.ops.employees.iter().any(|name| name == employee) && !self.ops.employee_profiles.contains_key(employee) {
+            return Err("Choose an employee from the roster or off-roster profiles.".into());
+        }
+        let payroll_reference = payroll_reference.trim();
+        if payroll_reference.is_empty() || payroll_reference.chars().count() > 100 || payroll_reference.chars().any(char::is_control) {
+            return Err("Enter a payroll run reference (up to 100 characters).".into());
+        }
+        if self.ops.wages.iter().any(|record| record.employee == employee && record.payroll_reference.eq_ignore_ascii_case(payroll_reference)) {
+            return Err("This payroll reference has already been recorded for this employee.".into());
+        }
+        let splits = self.wage_splits(amounts, bank)?;
+        let mut id = self.next.checked_add(1).ok_or("No wage reference numbers available")?;
+        while self.journal.iter().any(|entry| entry.reference == format!("WAGE-{id}")) {
+            id = id.checked_add(1).ok_or("No wage reference numbers available")?;
+        }
+        let reference = format!("WAGE-{id}");
+        self.source_post("General", date, &reference, "Employee wages recorded", splits)?;
+        self.next = id;
+        self.ops.wages.push(WageRecord {
+            employee: employee.into(), reference: reference.clone(), payroll_reference: payroll_reference.into(),
+            gross: amounts[0], net: amounts[0] - amounts[1..5].iter().sum::<i64>(),
+            run: None, payment: None,
+        });
+        self.log(format!("Wages recorded: {reference}"));
+        Ok(reference)
+    }
+    pub(crate) fn record_wage_run(&mut self, date: &str, reference: &str, rows: &[(String, [i64; 8])], paid_from: Option<&str>) -> Result<(), String> {
+        if rows.is_empty() { return Err("Enter wages for at least one employee.".into()); }
+        if self.ops.wages.iter().any(|row| row.run.is_some() && row.payroll_reference.eq_ignore_ascii_case(reference.trim())) {
+            return Err("That payroll run reference has already been posted.".into());
+        }
+        let checkpoint = (self.next, self.journal.len(), self.ops.wages.len(), self.audit.len());
+        let result = (|| {
+            let mut run = None;
+            for (employee, amounts) in rows {
+                let id = self.record_wages(employee, date, reference, *amounts, None)
+                    .map_err(|error| format!("{employee}: {error}"))?;
+                self.ops.wages.last_mut().unwrap().run = Some(run.get_or_insert(id).clone());
+            }
+            if let (Some(run), Some(bank)) = (run, paid_from) {
+                self.pay_wage_run(&run, date, bank)?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.next = checkpoint.0;
+            self.journal.truncate(checkpoint.1);
+            self.ops.wages.truncate(checkpoint.2);
+            self.audit.truncate(checkpoint.3);
+        }
+        result
+    }
+
+    pub(crate) fn pay_wage_run(&mut self, run: &str, date: &str, bank: &str) -> Result<(), String> {
+        let records: Vec<_> = self.ops.wages.iter().filter(|row| row.run.as_deref() == Some(run)).collect();
+        if records.is_empty() || records.iter().any(|row| row.payment.is_some()) {
+            return Err("This payroll run is missing or already marked paid.".into());
+        }
+        let reference = format!("PAY-{run}");
+        if self.journal.iter().any(|entry| entry.reference == reference) {
+            return Err("A payment with this payroll reference has already been posted.".into());
+        }
+        if !self.journal.iter().any(|entry| entry.reference == run && entry.date.as_str() <= date) {
+            return Err("Payment date cannot be before the wage posting date.".into());
+        }
+        let net = records.iter().try_fold(0_i64, |total, row| total.checked_add(row.net)).ok_or("Payroll total is too large.")?;
+        if net <= 0 { return Err("This payroll run has no net wages to pay.".into()); }
+        for (name, kind, cash) in [(WAGE_LIABILITIES[0], "Liability", false), (bank, "Asset", true)] {
+            if !self.ops.accounts.iter().any(|a| a.name == name && a.active && a.kind == kind && a.cash == cash) {
+                return Err(format!("Choose or enable an active {kind} account for {name}."));
+            }
+        }
+        self.source_post("General", date, &reference, "Payroll net wages paid", vec![(WAGE_LIABILITIES[0].into(), net), (bank.into(), -net)])?;
+        for row in self.ops.wages.iter_mut().filter(|row| row.run.as_deref() == Some(run)) {
+            row.payment = Some(reference.clone());
+        }
+        self.log(format!("Payroll run marked paid: {reference}"));
+        Ok(())
+    }
+    pub(crate) fn payroll_balances(&self, date: &str) -> [i128; 4] {
+        let mut balances = [0; 4];
+        for entry in self.journal.iter().filter(|entry| entry.date.as_str() <= date) {
+            for (account, amount) in &entry.splits {
+                if let Some(index) = WAGE_LIABILITIES[1..].iter().position(|name| name == account) {
+                    balances[index] -= i128::from(*amount);
+                }
+            }
+        }
+        balances
+    }
+
+    pub(crate) fn remit_payroll(&mut self, date: &str, bank: &str, confirmation: &str, amounts: [i64; 4]) -> Result<String, String> {
+        valid_date(date)?;
+        let confirmation = confirmation.trim();
+        if confirmation.is_empty() || confirmation.chars().count() > 120 || confirmation.chars().any(char::is_control) {
+            return Err("Enter a payment confirmation or bank reference (up to 120 characters).".into());
+        }
+        if amounts[3] != 0 && amounts[..3].iter().any(|&amount| amount != 0) {
+            return Err("Record CRA and other deductions as separate payments.".into());
+        }
+        let memo = format!("Payroll remittance ({}) · {confirmation}", if amounts[3] == 0 { "CRA" } else { "Other deductions" });
+        if self.journal.iter().any(|entry| entry.reference.starts_with("PAYROLL-REM-") && entry.memo.eq_ignore_ascii_case(&memo)) {
+            return Err("This payroll payment reference has already been recorded.".into());
+        }
+        if !self.ops.accounts.iter().any(|a| a.name == bank && a.active && a.cash && a.kind == "Asset") {
+            return Err("Choose an active bank or cash account.".into());
+        }
+        let balances = self.payroll_balances(date);
+        let mut splits = Vec::new();
+        for ((&name, amount), balance) in WAGE_LIABILITIES[1..].iter().zip(amounts).zip(balances) {
+            if amount == 0 { continue; }
+            valid_amount(amount)?;
+            if i128::from(amount) > balance {
+                return Err(format!("Payment exceeds the amount owed for {name} on that date."));
+            }
+            if !self.ops.accounts.iter().any(|a| a.name == name && a.active && !a.cash && a.kind == "Liability") {
+                return Err(format!("Enable an active liability account for {name}."));
+            }
+            splits.push((name.into(), amount));
+        }
+        let total = splits.iter().map(|(_, amount)| amount).sum();
+        valid_amount(total)?;
+        splits.push((bank.into(), -total));
+        let mut id = self.next.checked_add(1).ok_or("No remittance reference numbers available")?;
+        let reference = loop {
+            let reference = format!("PAYROLL-REM-{id}");
+            if !self.journal.iter().any(|entry| entry.reference == reference) { break reference; }
+            id = id.checked_add(1).ok_or("No remittance reference numbers available")?;
+        };
+        self.source_post("General", date, &reference, &memo, splits)?;
+        self.next = id;
+        self.log(format!("Payroll remittance recorded: {reference}"));
+        Ok(reference)
+    }
+
     pub fn linked_customer_name(&self, customer: Option<u64>) -> String {
         customer
             .and_then(|id| self.customers.iter().find(|c| c.id == id))

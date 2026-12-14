@@ -937,13 +937,8 @@ public final class MainActivity extends Activity {
         EditText field = fieldIn(parent, name, initial);
         field.setHint("YYYY-MM-DD");
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        TextView pick = label("Pick date", 13, GREEN);
-        pick.setMinHeight(dp(40));
-        pick.setGravity(Gravity.CENTER_VERTICAL);
-        pick.setFocusable(true);
-        pick.setContentDescription("Pick date for " + name);
-        pick.setOnClickListener(clicked -> showDatePicker(field));
-        parent.addView(pick, new LinearLayout.LayoutParams(-2, -2));
+        field.setShowSoftInputOnFocus(false);
+        field.setOnClickListener(clicked -> showDatePicker(field));
         return field;
     }
 
@@ -956,10 +951,18 @@ public final class MainActivity extends Activity {
         }
         Calendar calendar = Calendar.getInstance();
         calendar.set(initial.getYear(), initial.getMonthValue() - 1, initial.getDayOfMonth());
-        new DatePickerDialog(this, (view, year, month, day) ->
+        DatePickerDialog picker = new DatePickerDialog(this, (view, year, month, day) ->
                 target.setText(String.format(Locale.ROOT, "%04d-%02d-%02d", year, month + 1, day)),
-                calendar.get(Calendar.YEAR), calendar.get(Calendar.MONTH), calendar.get(Calendar.DAY_OF_MONTH))
-                .show();
+                calendar.get(Calendar.YEAR), calendar.get(Calendar.MONTH), calendar.get(Calendar.DAY_OF_MONTH));
+        picker.setButton(DatePickerDialog.BUTTON_NEUTRAL, "Type date", (dialog, which) -> {
+            target.requestFocus();
+            target.setSelection(target.length());
+            target.post(() -> {
+                var keyboard = getSystemService(android.view.inputmethod.InputMethodManager.class);
+                if (keyboard != null) keyboard.showSoftInput(target, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            });
+        });
+        picker.show();
     }
 
     EditText moneyField(String name, String initial) { return moneyFieldIn(body, name, initial); }

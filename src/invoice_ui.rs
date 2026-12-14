@@ -478,9 +478,7 @@ impl ShopApp {
             } else {
                 "Invoice date"
             });
-            let edited = ui
-                .add(TextEdit::singleline(&mut self.invoice_date).desired_width(110.))
-                .changed();
+            let edited = date_edit(ui, &mut self.invoice_date, 110.);
             if edited {
                 if self.estimate && !self.flow.expiry_custom {
                     self.flow.valid_until =
@@ -493,18 +491,14 @@ impl ShopApp {
             }
             if self.estimate {
                 ui.label("Valid through");
-                if ui
-                    .add(TextEdit::singleline(&mut self.flow.valid_until).desired_width(110.))
-                    .changed()
+                if date_edit(ui, &mut self.flow.valid_until, 110.)
                 {
                     self.flow.expiry_custom = true;
                 }
                 muted(ui, "Open estimates expire after this date.");
             } else {
                 ui.label("Payment due");
-                if ui
-                    .add(TextEdit::singleline(&mut self.due).desired_width(110.))
-                    .changed()
+                if date_edit(ui, &mut self.due, 110.)
                 {
                     self.flow.due_custom = true;
                 }
@@ -602,7 +596,7 @@ impl ShopApp {
         )).size(21.).strong());
         ui.label(self.d.vehicle_name(&estimate));
         if mode == "renew_estimate" {
-            field(ui, "New valid-through date (YYYY-MM-DD)", &mut self.flow.renew_until);
+            date_field(ui, "New valid-through date (YYYY-MM-DD)", &mut self.flow.renew_until);
             if primary(ui, "Renew estimate").clicked() {
                 let date = self.flow.renew_until.clone();
                 self.commit(|data| data.renew_estimate(estimate.id, &date));
@@ -611,8 +605,8 @@ impl ShopApp {
                 }
             }
         } else {
-            field(ui, "Invoice date", &mut self.flow.conversion_date);
-            field(ui, "Payment due date", &mut self.flow.conversion_due);
+            date_field(ui, "Invoice date", &mut self.flow.conversion_date);
+            date_field(ui, "Payment due date", &mut self.flow.conversion_due);
             field(ui, "Odometer reading (optional)", &mut self.flow.conversion_mileage);
             let mut preview = estimate.clone();
             preview.rate = self.d.tax_rate(&self.flow.conversion_date);

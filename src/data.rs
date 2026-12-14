@@ -138,6 +138,25 @@ impl AmountParser {
                 self.pos += 1;
                 Some(-self.factor(depth + 1)?)
             }
+            _ => self.power(depth),
+        }
+    }
+    fn power(&mut self, depth: usize) -> Option<f64> {
+        let base = self.atom(depth)?;
+        if self.peek() != Some('^') {
+            return Some(base);
+        }
+        self.pos += 1;
+        // A signed factor on the right allows negative exponents and groups powers from the right.
+        let exponent = self.factor(depth + 1)?;
+        if exponent.fract() != 0. || exponent.abs() > 999. || (base == 0. && exponent < 0.) {
+            return None;
+        }
+        let value = base.powi(exponent as i32);
+        value.is_finite().then_some(value)
+    }
+    fn atom(&mut self, depth: usize) -> Option<f64> {
+        match self.peek()? {
             '(' => {
                 self.pos += 1;
                 let value = self.expr(depth + 1)?;
@@ -1718,6 +1737,18 @@ mod tests {
         assert_eq!(eval_amount("(1+2"), None);
         assert_eq!(eval_amount("1.2.3"), None);
         assert_eq!(eval_amount("99999999999*99999999999"), None);
+    }
+    #[test]
+    fn amount_powers_follow_precedence_and_reject_invalid_exponents() {
+        for (expression, cents) in [
+            ("2 + 3^2 * 4", 3800), ("2^3^2", 51200), ("-2^2", -400),
+            ("(-2)^2", 400), ("2^-2", 25), ("1.5^(1+1)", 225),
+        ] {
+            assert_eq!(eval_amount(expression), Some(cents), "{expression}");
+        }
+        for expression in ["2^", "2^^3", "4^0.5", "0^-1", "2^1000", "10^999"] {
+            assert_eq!(eval_amount(expression), None, "{expression}");
+        }
     }
     #[test]
     fn sales_and_receipts_post_separately_and_balance() {
