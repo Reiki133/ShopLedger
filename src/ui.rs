@@ -334,6 +334,9 @@ mod desktop_host_ui;
 pub struct ShopApp {
     desktop_host: desktop_host_ui::HostControls,
     next_books_refresh: std::time::Instant,
+    last_backup: std::time::Instant,
+    invoice_duplicate_confirmed: bool,
+    close_backup_done: bool,
     nav: navigation_ui::Navigation,
     search_groups: navigation_ui::SearchGroups,
     popup_fullscreen: bool,
@@ -481,7 +484,14 @@ impl ShopApp {
         } {
             Ok(s) => match s.load() {
                 Ok(Some(d)) => {
-                    let _ = s.backup();
+                    if let Err(error) = s
+                        .checked_backup_in(
+                            &s.path.parent().unwrap_or(std::path::Path::new(".")).join("backups"),
+                            crate::remote_backup::verify_snapshot,
+                        )
+                    {
+                        eprintln!("Opening backup validation failed: {error}");
+                    }
                     (Some(s), d)
                 }
                 Ok(None) => {
@@ -518,6 +528,9 @@ impl ShopApp {
         Self {
             desktop_host: Default::default(),
             next_books_refresh: std::time::Instant::now(),
+            last_backup: std::time::Instant::now(),
+            invoice_duplicate_confirmed: false,
+            close_backup_done: false,
             nav: Default::default(),
             search_groups: Default::default(),
             popup_fullscreen: false,
@@ -686,6 +699,7 @@ impl ShopApp {
     }
     fn new_invoice(&mut self) {
         self.work.action.clear();
+        self.invoice_duplicate_confirmed = false;
         self.work.edit_invoice = 0;
         self.work.invoice_number = String::new();
         self.work.save_draft = false;
@@ -718,6 +732,7 @@ impl ShopApp {
     fn new_expense(&mut self) {
         self.pending_workspace_close = false;
         self.pending_workspace_close_dialog.clear();
+        self.work.purchase_duplicate_confirmed = false;
         self.expense = Expense {
             id: 0,
             vendor: String::new(),
@@ -772,7 +787,7 @@ impl ShopApp {
             return;
         };
         match runtime::folder_picker("Choose where to save the backup") {
-            Ok(Some(folder)) => match store.backup_in(&folder) {
+            Ok(Some(folder)) => match store.checked_backup_in(&folder, crate::remote_backup::verify_snapshot) {
                 Ok(path) => {
                     self.error.clear();
                     self.notice = format!("Backup saved: {}", path.display());
@@ -781,6 +796,27 @@ impl ShopApp {
             },
             Ok(None) => {}
             Err(error) => self.error = error,
+        }
+    }
+    fn backup_now(&mut self, notify: bool) -> Result<(), String> {
+        let store = self.store.as_ref().ok_or("Database unavailable for backup")?;
+        let folder = store.path.parent().unwrap_or(std::path::Path::new(".")).join("backups");
+        let path = store.checked_backup_in(&folder, crate::remote_backup::verify_snapshot)?;
+        self.last_backup = std::time::Instant::now();
+        if notify {
+            self.notice = format!("Validated backup created: {}", path.display());
+        }
+        Ok(())
+    }
+    fn poll_backups(&mut self) {
+        if !self.settings.backup_enabled {
+            return;
+        }
+        let interval = self.settings.backup_interval_hours.clamp(1, 24);
+        if self.last_backup.elapsed() >= std::time::Duration::from_secs(u64::from(interval) * 3600) {
+            if let Err(error) = self.backup_now(false) {
+                eprintln!("Scheduled backup failed: {error}");
+            }
         }
     }
     fn export_reports(&mut self) {
@@ -2615,6 +2651,21 @@ impl ShopApp {
                 if ui.button("Export all records").clicked() { self.export(); }
                 if ui.button("Create / open another company").clicked() { self.dialog = "companies".into(); }
             });
+            ui.add_space(8.);
+            ui.checkbox(&mut self.settings.backup_enabled, "Create validated backups while ShopLedger is open");
+            ui.horizontal(|ui| {
+                ui.label("Backup every");
+                ui.add(DragValue::new(&mut self.settings.backup_interval_hours).range(1..=24).suffix(" hour(s)"));
+            });
+            ui.checkbox(&mut self.settings.backup_on_close, "Create a validated backup when closing");
+            if primary(ui, "Save backup settings").clicked() {
+                let settings = self.settings.clone();
+                self.commit(|d| {
+                    d.settings = settings;
+                    d.log("Backup settings updated");
+                    Ok(())
+                });
+            }
             if let Some(store) = &self.store {
                 muted(ui, &format!("Business file: {}", store.path.display()));
             }
@@ -3150,6 +3201,46 @@ impl ShopApp {
                 "Choose a customer and vehicle, then add at least one priced line to save.",
             );
         }
+        let mut duplicate_warning = Vec::new();
+        if let Ok(draft) = self.draft() {
+            duplicate_warning = self
+                .d
+                .invoices
+                .iter()
+                .filter(|existing| existing.id != draft.id)
+                .filter(|existing| existing.status != "Voided")
+                .filter(|existing| existing.customer == draft.customer)
+                .filter(|existing| existing.total() == draft.total())
+                .filter(|existing| {
+                    let existing_date = NaiveDate::parse_from_str(&existing.date, "%Y-%m-%d");
+                    let draft_date = NaiveDate::parse_from_str(&draft.date, "%Y-%m-%d");
+                    matches!((existing_date, draft_date), (Ok(a), Ok(b)) if (a - b).num_days().abs() <= 7)
+                })
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>();
+        }
+        if !duplicate_warning.is_empty() {
+            let labels = duplicate_warning
+                .iter()
+                .map(|invoice| invoice.number.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            ui.colored_label(orange_color(), format!(
+                "Possible duplicate: {labels} has the same customer, total, and a nearby date."
+            ));
+            ui.checkbox(
+                &mut self.invoice_duplicate_confirmed,
+                "Post this invoice anyway",
+            );
+        } else {
+            self.invoice_duplicate_confirmed = false;
+        }
+        let duplicate_ready = duplicate_warning.is_empty() || self.invoice_duplicate_confirmed;
+        let missing = self.draft().err();
+        if let Some(error) = missing {
+            ui.colored_label(error_color(), format!("Finalize before posting: {error}"));
+        }
         let label = if correction {
             "Save invoice changes"
         } else if self.work.save_draft {
@@ -3161,7 +3252,7 @@ impl ShopApp {
         };
         if ui
             .add_enabled(
-                ready,
+                ready && duplicate_ready,
                 Button::new(RichText::new(label).color(on_primary(accent_fill())).strong())
                     .fill(accent_fill())
                     .min_size(vec2(180., 38.)),
@@ -4498,9 +4589,17 @@ impl ShopApp {
 }
 impl eframe::App for ShopApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        let close_requested = ctx.input(|input| input.viewport().close_requested());
+        if close_requested && self.settings.backup_on_close && !self.close_backup_done {
+            self.close_backup_done = true;
+            if let Err(error) = self.backup_now(false) {
+                eprintln!("Close backup failed: {error}");
+            }
+        }
         self.poll_jobs(ctx);
         self.poll_saved_books(ctx);
         self.periodic_work(ctx);
+        self.poll_backups();
         self.frames += 1;
         if let Some(path) = &self.shot {
             let captured = ctx.input(|i| {

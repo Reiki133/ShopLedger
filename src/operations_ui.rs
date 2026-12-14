@@ -146,6 +146,7 @@ pub(super) struct WorkState {
     pub mapping: importer::Mapping,
     pub preview: Option<importer::ImportResult>,
     pub confirmed_import: bool,
+    pub purchase_duplicate_confirmed: bool,
     pub purchase_filter: String,
     pub purchase_sort: usize,
     pub purchase_tab: usize,
@@ -547,6 +548,7 @@ impl Default for WorkState {
             mapping: importer::Mapping::new(),
             preview: None,
             confirmed_import: false,
+            purchase_duplicate_confirmed: false,
             purchase_filter: "All bills".into(),
             purchase_sort: 0,
             purchase_tab: 1,
@@ -2090,16 +2092,59 @@ impl ShopApp {
                 "Confirm entry into locked period (logged)",
             );
         }
-        if primary(
-            ui,
-            if self.expense.paid {
-                "Save paid expense"
-            } else {
-                "Save supplier bill"
-            },
-        )
-        .clicked()
-        {
+        let draft_total = self.work.purchase_lines.iter().try_fold(0_i64, |total, line| {
+            let net = cents(&line.net).ok()?;
+            let hst = cents(&line.hst).ok()?;
+            total.checked_add(net)?.checked_add(hst)
+        });
+        let duplicate_bills = draft_total
+            .map(|total| {
+                self.d.expenses.iter()
+                    .filter(|existing| !existing.voided)
+                    .filter(|existing| existing.vendor.eq_ignore_ascii_case(&self.expense.vendor))
+                    .filter(|existing| existing.net + existing.hst == total)
+                    .filter(|existing| {
+                        let existing_date = NaiveDate::parse_from_str(&existing.date, "%Y-%m-%d");
+                        let draft_date = NaiveDate::parse_from_str(&self.expense.date, "%Y-%m-%d");
+                        matches!((existing_date, draft_date), (Ok(a), Ok(b)) if (a - b).num_days().abs() <= 7)
+                    })
+                    .take(5)
+                    .map(|existing| format!("EXP-{}", existing.id))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if !duplicate_bills.is_empty() {
+            ui.colored_label(
+                orange_color(),
+                format!("Possible duplicate supplier bill: {}.", duplicate_bills.join(", ")),
+            );
+            ui.checkbox(&mut self.work.purchase_duplicate_confirmed, "Save this bill anyway");
+        } else {
+            self.work.purchase_duplicate_confirmed = false;
+        }
+        let duplicate_ready = duplicate_bills.is_empty() || self.work.purchase_duplicate_confirmed;
+        let purchase_clicked = if duplicate_ready {
+            primary(
+                ui,
+                if self.expense.paid {
+                    "Save paid expense"
+                } else {
+                    "Save supplier bill"
+                },
+            )
+            .clicked()
+        } else {
+            ui.add_enabled(
+                false,
+                Button::new(if self.expense.paid {
+                    "Confirm duplicate to save"
+                } else {
+                    "Confirm duplicate to save"
+                }),
+            )
+            .clicked()
+        };
+        if purchase_clicked {
             if self.protect(&self.expense.date) {
                 self.error = "Confirm the locked-period entry first".into();
                 return;
@@ -3281,6 +3326,17 @@ impl ShopApp {
                     }
                     rows
                 });
+                let mut duplicate_lines = BTreeMap::<(String, i64), usize>::new();
+                for row in &statement {
+                    *duplicate_lines.entry((row.date.clone(), row.amount)).or_default() += 1;
+                }
+                let duplicate_count = duplicate_lines.values().filter(|count| **count > 1).count();
+                if duplicate_count > 0 {
+                    ui.colored_label(
+                        orange_color(),
+                        format!("{duplicate_count} possible duplicate statement date/amount combination(s). Review each line before matching."),
+                    );
+                }
                 if statement.is_empty() {
                     muted(ui, if waiting == 0 { "No statement lines need review for this account." } else { "No statement lines match this search." });
                 }
@@ -4045,6 +4101,42 @@ impl ShopApp {
                 card().show(ui, |ui| {
                     ui.label(RichText::new("Year-end accountant package").size(22.).strong());
                     ui.label("Creates detailed CSV records, a complete JSON export, trial balance, and a PDF summary of profit, HST, and cash movements for the selected period.");
+                    ui.add_space(8.);
+                    ui.label(RichText::new("Export one piece").strong());
+                    table_export(ui, "accountant-trial-balance", || {
+                        let mut rows = vec![headers(["Account", "Type", "Debit", "Credit", "Through"])];
+                        for (account, kind, balance) in self.d.trial_balance("0000", &self.to) {
+                            rows.push(vec![account, kind, decimal(balance.max(0)), decimal((-balance).max(0)), self.to.clone()]);
+                        }
+                        rows
+                    });
+                    table_export(ui, "accountant-journal", || {
+                        let entries = self.d.journal.iter().enumerate().collect::<Vec<_>>();
+                        journal_export_rows(&entries)
+                    });
+                    table_export(ui, "accountant-cash-flow", || {
+                        let (operating, investing, financing) = self.d.cash_flow(&self.from, &self.to);
+                        vec![
+                            headers(["Movement", "Amount", "From", "To"]),
+                            vec![String::from("Operating"), decimal(operating), self.from.clone(), self.to.clone()],
+                            vec![String::from("Investing"), decimal(investing), self.from.clone(), self.to.clone()],
+                            vec![String::from("Financing"), decimal(financing), self.from.clone(), self.to.clone()],
+                        ]
+                    });
+                    table_export(ui, "accountant-bank-reconciliations", || {
+                        let mut rows = vec![headers(["Account", "Statement date", "Opening", "Closing", "Cleared entries", "Reversed", "Reason"])];
+                        for reconciliation in &self.d.ops.reconciliations {
+                            if reconciliation.date >= self.from && reconciliation.date <= self.to {
+                                rows.push(vec![reconciliation.account.clone(), reconciliation.date.clone(),
+                                    decimal(reconciliation.opening), decimal(reconciliation.closing),
+                                    reconciliation.entries.len().to_string(), reconciliation.reversed.to_string(),
+                                    reconciliation.reversal_reason.clone()]);
+                            }
+                        }
+                        rows
+                    });
+                    self.export_hst_report(ui);
+                    self.export_balance_sheet(ui);
                     if primary(ui, "Create accountant package").clicked() {
                         self.save_accountant_package(true);
                     }
@@ -4967,7 +5059,7 @@ impl ShopApp {
         let mut errors = Vec::new();
         let mut totals = std::collections::BTreeMap::<String, i64>::new();
         Grid::new("wage_run_rows").striped(true).show(ui, |ui| {
-            for heading in ["Employee", "Regular wages", "Bonus", "Tax withheld", "CPP/CPP2", "EI", "Other deducted", "Employer CPP/CPP2", "Employer EI", "Other employer", "Net pay"] {
+            for heading in ["Employee", "Regular wages", "Bonus", "Employee income tax", "Employee CPP/CPP2", "Employee EI", "Other employee deductions", "Employer CPP/CPP2", "Employer EI", "Other employer deductions", "Net pay"] {
                 ui.strong(heading);
             }
             ui.end_row();

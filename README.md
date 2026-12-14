@@ -29,6 +29,8 @@ Archived companies are still available to search and print, but you cannot chang
 
 Search for the customer, pick their vehicle, and add parts or services. You can add another vehicle without starting the invoice over. Click a date field to open its calendar, or type the date directly on desktop. To calculate an amount in a supported field, enter an expression like `2 * 45.50`.
 
+Before posting, ShopLedger checks that the customer, vehicle, and invoice lines are complete. It also warns if a recent invoice or supplier bill has the same party and total. The warning can be reviewed and confirmed, but duplicate documents can still be posted when intended.
+
 Estimates have a valid-through date. When the customer accepts, use **Convert to invoice**. ShopLedger keeps the original estimate and links it to the new invoice. A posted invoice can be opened for printing, PDF export, or email. Internal billed hours do not print on customer documents.
 
 To change the logo, layout, or wording of newly generated PDFs, open **Settings & data → Business & data → Customize printed pages**. Preview the design before saving. Existing PDF files do not change until you generate a new copy.
@@ -81,6 +83,8 @@ Not every entry can be reversed from the journal. If the option is unavailable, 
 **Daily operations → Imports & recovery** lets you preview how CSV columns will be imported. Check the preview before importing. Historical invoice imports expect one summary row per invoice and do not add those invoices to the live ledger. Verify opening balances separately.
 
 Local dated backups include receipts. An approved backup can be restored as a separate company without replacing your live books. Encrypted backups sent by email contain the database only, not the receipt files. Email is off by default. Keep an independent backup and check that it restores before you need it.
+
+Validated backups run when an existing company opens and can be configured to run every 1–24 hours while ShopLedger is open. A close backup is enabled by default. Configure these options under **Settings & data → Backups & exports**. Every validated backup checks SQLite integrity and reloadable company data before it is published.
 
 ## Remote access
 

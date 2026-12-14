@@ -700,6 +700,111 @@ pub fn encrypt_backup(
 }
 pub fn export_accountant(d: &Data, f: &str, t: &str, folder: &Path) -> Result<PathBuf, String> {
     export(d, folder)?;
+    fn write_csv(path: &Path, headers: &[&str], rows: &[Vec<String>]) -> Result<(), String> {
+        let mut csv = String::new();
+        let quote = |value: &str| format!("\"{}\"", value.replace('"', "\"\""));
+        csv.push_str(&headers.iter().map(|value| quote(value)).collect::<Vec<_>>().join(","));
+        csv.push('\r');
+        csv.push('\n');
+        for row in rows {
+            csv.push_str(&row.iter().map(|value| quote(value)).collect::<Vec<_>>().join(","));
+            csv.push('\r');
+            csv.push('\n');
+        }
+        std::fs::write(path, csv).map_err(|error| error.to_string())
+    }
+    write_csv(
+        &folder.join("profit-and-loss.csv"),
+        &["Measure", "Amount", "From", "To"],
+        &[
+            vec!["Revenue".into(), d.revenue(f, t).to_string(), f.into(), t.into()],
+            vec!["Costs".into(), d.costs(f, t).to_string(), f.into(), t.into()],
+            vec!["Net profit".into(), (d.revenue(f, t) - d.costs(f, t)).to_string(), f.into(), t.into()],
+        ],
+    )?;
+    let balances = d.trial_balance("0000", t);
+    let balance_rows = balances.iter().map(|(account, kind, balance)| {
+        vec![account.clone(), kind.clone(), balance.to_string()]
+    }).collect::<Vec<_>>();
+    write_csv(&folder.join("balance-sheet.csv"), &["Account", "Type", "Balance"], &balance_rows)?;
+    let (operating, investing, financing) = d.cash_flow(f, t);
+    write_csv(
+        &folder.join("cash-flow.csv"),
+        &["Movement", "Amount", "From", "To"],
+        &[
+            vec!["Operating".into(), operating.to_string(), f.into(), t.into()],
+            vec!["Investing".into(), investing.to_string(), f.into(), t.into()],
+            vec!["Financing".into(), financing.to_string(), f.into(), t.into()],
+        ],
+    )?;
+    let journal_rows = d.journal.iter().filter(|entry| entry.date.as_str() >= f && entry.date.as_str() <= t).flat_map(|entry| {
+        entry.splits.iter().map(|(account, amount)| vec![
+            entry.date.clone(), entry.reference.clone(), entry.journal.clone(), entry.memo.clone(),
+            account.clone(), amount.to_string(),
+        ])
+    }).collect::<Vec<_>>();
+    write_csv(
+        &folder.join("journal.csv"),
+        &["Date", "Reference", "Journal", "Memo", "Account", "Amount cents"],
+        &journal_rows,
+    )?;
+    let reconciliation_rows = d.ops.reconciliations.iter()
+        .filter(|reconciliation| reconciliation.date.as_str() >= f && reconciliation.date.as_str() <= t)
+        .map(|reconciliation| vec![
+            reconciliation.account.clone(), reconciliation.date.clone(),
+            reconciliation.opening.to_string(), reconciliation.closing.to_string(),
+            reconciliation.entries.len().to_string(), reconciliation.reversed.to_string(),
+            reconciliation.reversal_reason.clone(),
+        ])
+        .collect::<Vec<_>>();
+    write_csv(
+        &folder.join("bank-reconciliations.csv"),
+        &["Account", "Statement date", "Opening cents", "Closing cents", "Cleared entries", "Reversed", "Reason"],
+        &reconciliation_rows,
+    )?;
+    let receivable_rows = d.invoices.iter()
+        .filter(|invoice| invoice.status == "Posted")
+        .map(|invoice| vec![
+            invoice.number.clone(), invoice.date.clone(), d.customer(invoice.customer),
+            d.vehicle_name(invoice), d.balance(invoice).to_string(), d.status(invoice),
+        ])
+        .collect::<Vec<_>>();
+    write_csv(
+        &folder.join("accounts-receivable-aging.csv"),
+        &["Invoice", "Date", "Customer", "Vehicle", "Balance cents", "Status"],
+        &receivable_rows,
+    )?;
+    let payable_rows = d.expenses.iter()
+        .filter(|expense| !expense.voided)
+        .map(|expense| vec![
+            format!("EXP-{}", expense.id), expense.date.clone(), expense.vendor.clone(),
+            expense.due.clone(), d.bill_balance(expense).to_string(),
+        ])
+        .collect::<Vec<_>>();
+    write_csv(
+        &folder.join("accounts-payable-aging.csv"),
+        &["Bill", "Date", "Supplier", "Due", "Balance cents"],
+        &payable_rows,
+    )?;
+    let payroll_rows = d.ops.wages.iter()
+        .filter(|record| d.journal.iter().any(|entry| entry.reference == record.reference && entry.date.as_str() >= f && entry.date.as_str() <= t))
+        .map(|record| vec![record.employee.clone(), record.payroll_reference.clone(),
+            record.gross.to_string(), record.bonus.to_string(), record.net.to_string()])
+        .collect::<Vec<_>>();
+    write_csv(
+        &folder.join("payroll.csv"),
+        &["Employee", "Payroll run", "Gross cents", "Bonus cents", "Net cents"],
+        &payroll_rows,
+    )?;
+    let asset_rows = d.ops.assets.iter().map(|asset| vec![
+        asset.name.clone(), asset.date.clone(), asset.cost.to_string(), asset.residual.to_string(),
+        asset.months.to_string(), asset.posted_months.len().to_string(),
+    ]).collect::<Vec<_>>();
+    write_csv(
+        &folder.join("fixed-assets.csv"),
+        &["Asset", "Acquired", "Cost cents", "Residual cents", "Useful life months", "Periods posted"],
+        &asset_rows,
+    )?;
     let mut text = String::from("Account,Type,Debit cents,Credit cents\r\n");
     let mut lines = vec![
         d.settings.shop.clone(),
@@ -723,6 +828,18 @@ pub fn export_accountant(d: &Data, f: &str, t: &str, folder: &Path) -> Result<Pa
     }
     std::fs::write(folder.join("trial-balance.csv"), text).map_err(|e| e.to_string())?;
     let tax = d.tax_summary(f, t);
+    write_csv(
+        &folder.join("hst-working-paper.csv"),
+        &["CRA line", "Description", "Amount cents"],
+        &[
+            vec![String::from("101"), String::from("Sales and other revenue"), tax.revenue.to_string()],
+            vec![String::from("103"), String::from("HST collected or collectible"), tax.hst.to_string()],
+            vec![String::from("104"), String::from("Adjustments added"), tax.added.to_string()],
+            vec![String::from("106"), String::from("Input tax credits"), tax.itc.to_string()],
+            vec![String::from("107"), String::from("Adjustments deducted"), tax.deducted.to_string()],
+            vec![String::from("109"), String::from("Net tax"), tax.net.to_string()],
+        ],
+    )?;
     lines.extend([
         String::new(),
         "HST WORKING PAPER · before other credits".into(),

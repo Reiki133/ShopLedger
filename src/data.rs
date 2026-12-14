@@ -400,7 +400,16 @@ pub struct Settings {
     pub cutoff: String,
     pub lock_date: String,
     pub cash_round: bool,
+    #[serde(default = "default_backup_interval_hours")]
+    pub backup_interval_hours: u32,
+    #[serde(default = "default_backup_on_close")]
+    pub backup_on_close: bool,
+    #[serde(default = "default_backup_enabled")]
+    pub backup_enabled: bool,
 }
+fn default_backup_interval_hours() -> u32 { 4 }
+fn default_backup_on_close() -> bool { true }
+fn default_backup_enabled() -> bool { true }
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -416,6 +425,9 @@ impl Default for Settings {
             cutoff: "2027-01-01".into(),
             lock_date: String::new(),
             cash_round: false,
+            backup_interval_hours: 4,
+            backup_on_close: true,
+            backup_enabled: true,
         }
     }
 }
@@ -1100,6 +1112,10 @@ impl Store {
     }
     pub fn read_backup(path: &Path) -> Result<Data, String> {
         let s = Self::open_readonly(path)?;
+        let integrity = s.query("PRAGMA integrity_check")?;
+        if integrity != "ok" {
+            return Err(format!("Backup SQLite integrity check failed: {integrity}").into());
+        }
         let mut d = s.load()?.ok_or("Backup has no company records")?;
         d.validate()?;
         d.normalize();
@@ -1897,6 +1913,23 @@ mod tests {
         assert!(loaded.invoices.iter().any(|i| i.number == "INV-REMOTE"));
         assert!(desktop.load_if_changed().unwrap().is_none());
         drop(desktop);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn corrupt_backup_is_rejected_by_integrity_validation() {
+        let dir = std::env::temp_dir().join(format!(
+            "shopledger-corrupt-backup-test-{}-{}",
+            std::process::id(),
+            Local::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(dir.join("live.sqlite")).unwrap();
+        store.save(&books()).unwrap();
+        let backup = store.backup_in(&dir.join("backups")).unwrap();
+        let mut bytes = std::fs::read(&backup).unwrap();
+        bytes.truncate(bytes.len() / 2);
+        std::fs::write(&backup, bytes).unwrap();
+        assert!(Store::read_backup(&backup).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
