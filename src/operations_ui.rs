@@ -4,7 +4,7 @@ use super::*;
 struct WageDraft {
     date: String,
     reference: String,
-    rows: Vec<(String, [String; 8])>,
+    rows: Vec<(String, [String; 9])>,
     add_employee: String,
     mark_paid: bool,
     bank: String,
@@ -4919,6 +4919,7 @@ impl ShopApp {
     pub(super) fn wage_editor(&mut self, ui: &mut Ui) {
         let draft = &mut self.work.wages;
         muted(ui, "Enter verified payroll amounts for this run. Leave employees who are not being paid blank. This does not send money or calculate deductions.");
+        muted(ui, "Enter regular wages before deductions, excluding any bonus. Enter the bonus separately; deductions should reflect both amounts.");
         ui.horizontal_wrapped(|ui| {
             ui.vertical(|ui| date_field(ui, "Journal date", &mut draft.date));
             ui.vertical(|ui| {
@@ -4930,7 +4931,7 @@ impl ShopApp {
         let mut errors = Vec::new();
         let mut totals = std::collections::BTreeMap::<String, i64>::new();
         Grid::new("wage_run_rows").striped(true).show(ui, |ui| {
-            for heading in ["Employee", "Gross", "Tax withheld", "CPP/CPP2", "EI", "Other deducted", "Employer CPP/CPP2", "Employer EI", "Other employer", "Net pay"] {
+            for heading in ["Employee", "Regular wages", "Bonus", "Tax withheld", "CPP/CPP2", "EI", "Other deducted", "Employer CPP/CPP2", "Employer EI", "Other employer", "Net pay"] {
                 ui.strong(heading);
             }
             ui.end_row();
@@ -4940,14 +4941,14 @@ impl ShopApp {
                 if inputs.iter().all(|text| text.trim().is_empty()) {
                     ui.label("");
                 } else {
-                    let mut amounts = [0; 8];
+                    let mut amounts = [0; 9];
                     let parsed = inputs.iter().zip(&mut amounts).try_for_each(|(text, amount)| {
                         if !text.trim().is_empty() { *amount = cents(text).or_else(|err| eval_amount(text).ok_or(err))?; }
                         Ok::<_, String>(())
                     });
                     match parsed.and_then(|()| self.d.wage_splits(amounts, None)) {
                         Ok(splits) => {
-                            ui.label(money(amounts[0] - amounts[1..5].iter().sum::<i64>()));
+                            ui.label(money(amounts[0] + amounts[1] - amounts[2..6].iter().sum::<i64>()));
                             rows.push((name.clone(), amounts));
                             for (account, amount) in splits { *totals.entry(account).or_default() += amount; }
                         }
@@ -5075,6 +5076,7 @@ impl ShopApp {
                     ui.label(date);
                 } else { ui.label(&record.reference); }
                 ui.label(format!("{} | {} | Gross {} | Net {}", record.employee, record.payroll_reference, money(record.gross), money(record.net)));
+                if record.bonus > 0 { ui.label(format!("Includes bonus {}", money(record.bonus))); }
             });
         }
         if !found { muted(ui, "No wages recorded yet."); }

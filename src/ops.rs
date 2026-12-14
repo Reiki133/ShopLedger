@@ -345,6 +345,8 @@ pub(crate) struct WageRecord {
     pub reference: String,
     pub payroll_reference: String,
     pub gross: i64,
+    #[serde(default)]
+    pub bonus: i64,
     pub net: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
@@ -574,7 +576,7 @@ mod tests {
     fn wages_balance_and_reject_duplicate_or_locked_postings() {
         let mut data = Data::default();
         data.ops.employees.push("Ari".into());
-        let amounts = [100_000, 15_000, 5_000, 2_000, 1_000, 5_000, 2_800, 1_200];
+        let amounts = [100_000, 0, 15_000, 5_000, 2_000, 1_000, 5_000, 2_800, 1_200];
         let reference = data.record_wages("Ari", "2026-12-11", "Run 24", amounts, Some("Bank account")).unwrap();
         let entry = data.journal.last().unwrap();
         assert_eq!(entry.reference, reference);
@@ -586,7 +588,7 @@ mod tests {
         ]);
         assert_eq!(data.ops.wages[0].net, 77_000);
         assert!(data.record_wages("Ari", "2026-12-11", "run 24", amounts, None).is_err());
-        assert!(data.wage_splits([100, 101, 0, 0, 0, 0, 0, 0], None).is_err());
+        assert!(data.wage_splits([100, 0, 101, 0, 0, 0, 0, 0, 0], None).is_err());
         assert!(data.wage_splits(amounts, Some("Credit card")).is_err());
         data.settings.lock_date = "2026-12-12".into();
         assert!(data.record_wages("Ari", "2026-12-12", "Run 25", amounts, None).is_err());
@@ -600,7 +602,7 @@ mod tests {
     fn payroll_remittance_clears_only_the_paid_liabilities() {
         let mut data = Data::default();
         data.ops.employees.push("Ari".into());
-        let amounts = [100_000, 15_000, 5_000, 2_000, 1_000, 5_000, 2_800, 1_200];
+        let amounts = [100_000, 0, 15_000, 5_000, 2_000, 1_000, 5_000, 2_800, 1_200];
         data.record_wage_run("2026-12-11", "Run 24", &[("Ari".into(), amounts)], None).unwrap();
         assert_eq!(data.payroll_balances("2026-12-10"), [0; 4]);
         assert_eq!(data.payroll_balances("2026-12-11"), [15_000, 10_000, 4_800, 2_200]);
@@ -626,8 +628,8 @@ mod tests {
     fn payroll_run_can_post_and_mark_paid_atomically() {
         let mut data = Data::default();
         data.ops.employees = vec!["Ari".into(), "Sam".into()];
-        let rows = [("Ari".into(), [10_000, 1_000, 0, 0, 0, 0, 0, 0]),
-            ("Sam".into(), [20_000, 2_000, 0, 0, 0, 0, 0, 0])];
+        let rows = [("Ari".into(), [10_000, 5_000, 1_000, 0, 0, 0, 0, 0, 0]),
+            ("Sam".into(), [20_000, 0, 2_000, 0, 0, 0, 0, 0, 0])];
         let before = (data.next, data.audit.len());
         let date = "2026-12-11";
         assert!(data.record_wage_run(date, "Run 24", &rows, Some("Credit card")).is_err());
@@ -638,8 +640,10 @@ mod tests {
         assert_eq!(data.journal.len(), 3);
         let payment = &data.journal[2];
         assert_eq!(payment.date, date);
-        assert_eq!(payment.splits, [("Wages payable".into(), 27_000), ("Bank account".into(), -27_000)]);
+        assert_eq!(payment.splits, [("Wages payable".into(), 32_000), ("Bank account".into(), -32_000)]);
+        assert_eq!(data.journal[0].splits[0], ("Wages and salaries".into(), 15_000));
         assert_eq!(data.ops.wages.len(), 2);
+        assert_eq!((data.ops.wages[0].gross, data.ops.wages[0].bonus, data.ops.wages[0].net), (15_000, 5_000, 14_000));
         assert!(data.ops.wages.iter().all(|row| row.payment.as_deref() == Some(payment.reference.as_str())));
     }
 
@@ -647,14 +651,14 @@ mod tests {
     fn payroll_run_posts_atomically_and_pays_net_once() {
         let mut data = Data::default();
         data.ops.employees = vec!["Ari".into(), "Sam".into()];
-        let amounts = [100_000, 15_000, 5_000, 2_000, 1_000, 5_000, 2_800, 1_200];
+        let amounts = [100_000, 0, 15_000, 5_000, 2_000, 1_000, 5_000, 2_800, 1_200];
         let before = (data.next, data.audit.len());
-        let invalid = [("Ari".into(), amounts), ("Sam".into(), [0; 8])];
+        let invalid = [("Ari".into(), amounts), ("Sam".into(), [0; 9])];
         assert!(data.record_wage_run("2026-12-11", "Run 24", &invalid, None).is_err());
         assert!(data.journal.is_empty() && data.ops.wages.is_empty());
         assert_eq!(before, (data.next, data.audit.len()));
 
-        let rows = [("Ari".into(), amounts), ("Sam".into(), [20_000, 2_000, 0, 0, 0, 0, 0, 0])];
+        let rows = [("Ari".into(), amounts), ("Sam".into(), [0, 20_000, 2_000, 0, 0, 0, 0, 0, 0])];
         data.record_wage_run("2026-12-11", "Run 24", &rows, None).unwrap();
         assert!(data.record_wage_run("2026-12-11", "run 24", &rows, None).is_err());
         let run = data.ops.wages[0].run.clone().unwrap();
@@ -2581,12 +2585,13 @@ impl Data {
             }
         }
     }
-    pub(crate) fn wage_splits(&self, amounts: [i64; 8], bank: Option<&str>) -> Result<Vec<(String, i64)>, String> {
-        let [gross, tax, cpp, ei, other, employer_cpp, employer_ei, other_employer] = amounts;
-        valid_amount(gross)?;
+    pub(crate) fn wage_splits(&self, amounts: [i64; 9], bank: Option<&str>) -> Result<Vec<(String, i64)>, String> {
+        let [regular, bonus, tax, cpp, ei, other, employer_cpp, employer_ei, other_employer] = amounts;
         if amounts.iter().any(|amount| !(0..=100_000_000_000).contains(amount)) {
             return Err("Payroll amounts must be nonnegative and within the supported range.".into());
         }
+        let gross = regular + bonus;
+        valid_amount(gross)?;
         let net = gross - tax - cpp - ei - other;
         if net < 0 { return Err("Employee deductions cannot exceed gross wages.".into()); }
         let mut splits = Vec::new();
@@ -2608,7 +2613,7 @@ impl Data {
         Ok(splits)
     }
 
-    pub(crate) fn record_wages(&mut self, employee: &str, date: &str, payroll_reference: &str, amounts: [i64; 8], bank: Option<&str>) -> Result<String, String> {
+    pub(crate) fn record_wages(&mut self, employee: &str, date: &str, payroll_reference: &str, amounts: [i64; 9], bank: Option<&str>) -> Result<String, String> {
         if !self.ops.employees.iter().any(|name| name == employee) && !self.ops.employee_profiles.contains_key(employee) {
             return Err("Choose an employee from the roster or off-roster profiles.".into());
         }
@@ -2629,13 +2634,14 @@ impl Data {
         self.next = id;
         self.ops.wages.push(WageRecord {
             employee: employee.into(), reference: reference.clone(), payroll_reference: payroll_reference.into(),
-            gross: amounts[0], net: amounts[0] - amounts[1..5].iter().sum::<i64>(),
+            gross: amounts[0] + amounts[1], bonus: amounts[1],
+            net: amounts[0] + amounts[1] - amounts[2..6].iter().sum::<i64>(),
             run: None, payment: None,
         });
         self.log(format!("Wages recorded: {reference}"));
         Ok(reference)
     }
-    pub(crate) fn record_wage_run(&mut self, date: &str, reference: &str, rows: &[(String, [i64; 8])], paid_from: Option<&str>) -> Result<(), String> {
+    pub(crate) fn record_wage_run(&mut self, date: &str, reference: &str, rows: &[(String, [i64; 9])], paid_from: Option<&str>) -> Result<(), String> {
         if rows.is_empty() { return Err("Enter wages for at least one employee.".into()); }
         if self.ops.wages.iter().any(|row| row.run.is_some() && row.payroll_reference.eq_ignore_ascii_case(reference.trim())) {
             return Err("That payroll run reference has already been posted.".into());
